@@ -22,7 +22,9 @@ final class TaskBoard extends LinearLayout {
     private int selected;
     private final IntConsumer selection;
     private final Runnable refresh, close;
-    private LinearLayout chips, rows;
+    private LinearLayout chips;
+    private ListView taskList;
+    private TaskAdapter adapter;
     private TextView notice, summary;
     private final Runnable clock = new Runnable() {
         @Override public void run() { renderRows(); postDelayed(this, 60000); }
@@ -36,7 +38,12 @@ final class TaskBoard extends LinearLayout {
     @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); postDelayed(clock, 60000); }
     @Override protected void onDetachedFromWindow() { removeCallbacks(clock); super.onDetachedFromWindow(); }
     void restyle(KsTheme theme) { this.theme = theme; build(); render(); }
+    void updatePhotos(Map<String, Bitmap> photos) {
+        this.photos = photos;
+        renderChips(); // Photo downloads never invalidate the task list.
+    }
     void update(TaskData data, String status, Map<String, Bitmap> photos, int selected) {
+        boolean unchanged = this.data == data && this.status.equals(status) && this.selected == selected;
         this.selected = selected;
         this.data = data; this.status = status; this.photos = photos;
         if (selected > 0 && data != null) {
@@ -44,7 +51,7 @@ final class TaskBoard extends LinearLayout {
             for (TaskData.Person p : data.people) if (p.id == selected) exists = true;
             if (!exists) { this.selected = -1; selection.accept(-1); }
         }
-        render();
+        if (unchanged) updatePhotos(photos); else render();
     }
     private int px(float value) { return theme.px(value); }
     private LinearLayout line(int orientation) {
@@ -82,18 +89,23 @@ final class TaskBoard extends LinearLayout {
         notice = text(status, 14, 400, "onSurfaceVariant");
         notice.setPadding(px(14), px(12), px(14), px(12)); addView(notice);
         summary = text("", 13, 400, "onSurfaceVariant"); summary.setPadding(0, px(8), 0, px(12)); addView(summary);
-        ScrollView scroll = new ScrollView(getContext()); scroll.setFillViewport(true);
-        rows = line(VERTICAL); scroll.addView(rows);
-        addView(scroll, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
+        taskList = new ListView(getContext());
+        taskList.setDivider(null); taskList.setDividerHeight(0);
+        taskList.setCacheColorHint(Color.TRANSPARENT);
+        adapter = new TaskAdapter(); taskList.setAdapter(adapter);
+        addView(taskList, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
     }
-    private void render() {
+    private void renderChips() {
         chips.removeAllViews();
-        chip(-1, "All", "", data == null ? 0 : data.tasks.size());
+        chip(-1, "All", "", data == null ? 0 : data.count(-1));
         if (data != null) {
             for (TaskData.Person person : data.people)
-                chip(person.id, person.name, person.image, data.filtered(person.id).size());
-            if (!data.filtered(0).isEmpty()) chip(0, "Unassigned", "", data.filtered(0).size());
+                chip(person.id, person.name, person.image, data.count(person.id));
+            if (data.count(0) > 0) chip(0, "Unassigned", "", data.count(0));
         }
+    }
+    private void render() {
+        renderChips();
         notice.setVisibility(status.isEmpty() ? GONE : VISIBLE);
         notice.setText(status + (data != null && !status.isEmpty() ? " Showing last successful update." : ""));
         notice.setBackground(background(theme.color("surfaceContainerHigh"), 14, false));
@@ -135,54 +147,96 @@ final class TaskBoard extends LinearLayout {
         LayoutParams params = new LayoutParams(LayoutParams.WRAP_CONTENT, px(64));
         params.setMargins(px(4), 0, px(4), 0); chips.addView(chip, params);
     }
-    private static boolean sameDay(long a, long b) {
-        Calendar x = Calendar.getInstance(), y = Calendar.getInstance(); x.setTimeInMillis(a); y.setTimeInMillis(b);
-        return x.get(Calendar.ERA) == y.get(Calendar.ERA) && x.get(Calendar.YEAR) == y.get(Calendar.YEAR)
-            && x.get(Calendar.DAY_OF_YEAR) == y.get(Calendar.DAY_OF_YEAR);
-    }
     private void renderRows() {
-        if (rows == null) return;
-        rows.removeAllViews();
-        if (data == null) { summary.setText("Connect your Donetick account in Plugin Manager settings."); return; }
-        List<TaskData.Task> tasks = data.filtered(selected);
-        summary.setText(tasks.size() + (tasks.size() == 1 ? " task" : " tasks") + " · Soonest due first · Updated "
-            + DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(data.fetchedAt)));
-        if (tasks.isEmpty()) {
-            TextView empty = text("All clear!\nNo incomplete tasks" + (selected == -1 ? "." : " for this user."), 22, 500, "onSurfaceVariant");
-            empty.setGravity(Gravity.CENTER); empty.setPadding(px(16), px(64), px(16), px(64)); rows.addView(empty); return;
-        }
-        long now = System.currentTimeMillis();
-        String previous = "";
-        for (TaskData.Task task : tasks) {
-            String group = task.due == null ? "No due date" : task.due < now ? "Overdue"
-                : sameDay(task.due, now) ? "Today" : "Upcoming";
-            if (!previous.equals(group)) {
-                TextView heading = text(group, 14, 600, group.equals("Overdue") ? "error" : "onSurfaceVariant");
-                heading.setPadding(px(4), px(16), 0, px(10)); rows.addView(heading); previous = group;
+        if (adapter == null) return;
+        List<Object> items = new ArrayList<>();
+        adapter.now = System.currentTimeMillis();
+        Calendar day = Calendar.getInstance(); day.setTimeInMillis(adapter.now);
+        day.set(Calendar.HOUR_OF_DAY, 0); day.set(Calendar.MINUTE, 0);
+        day.set(Calendar.SECOND, 0); day.set(Calendar.MILLISECOND, 0);
+        adapter.today = day.getTimeInMillis();
+        day.add(Calendar.DAY_OF_YEAR, 1); adapter.tomorrow = day.getTimeInMillis();
+        day.add(Calendar.DAY_OF_YEAR, 1); adapter.dayAfter = day.getTimeInMillis();
+        adapter.date.setTimeZone(TimeZone.getDefault()); adapter.time.setTimeZone(TimeZone.getDefault());
+        if (data == null) {
+            summary.setText("Connect your Donetick account in Plugin Manager settings.");
+        } else {
+            List<TaskData.Task> tasks = data.filtered(selected);
+            summary.setText(tasks.size() + (tasks.size() == 1 ? " task" : " tasks") + " · Soonest due first · Updated "
+                + adapter.time.format(new Date(data.fetchedAt)));
+            if (tasks.isEmpty()) items.add("All clear!\nNo incomplete tasks" + (selected == -1 ? "." : " for this user."));
+            String previous = "";
+            for (TaskData.Task task : tasks) {
+                String group = task.due == null ? "No due date" : task.due < adapter.now ? "Overdue"
+                    : task.due < adapter.tomorrow ? "Today" : "Upcoming";
+                if (!previous.equals(group)) { items.add(group); previous = group; }
+                items.add(task);
             }
+        }
+        adapter.items = items;
+        adapter.notifyDataSetChanged();
+    }
+    /** Native ListView recycling: only visible rows allocate views and format dates. */
+    private final class TaskAdapter extends BaseAdapter {
+        List<Object> items = Collections.emptyList();
+        long now, today, tomorrow, dayAfter;
+        final DateFormat date = DateFormat.getDateInstance(DateFormat.MEDIUM);
+        final DateFormat time = DateFormat.getTimeInstance(DateFormat.SHORT);
+        @Override public int getCount() { return items.size(); }
+        @Override public Object getItem(int position) { return items.get(position); }
+        @Override public long getItemId(int position) { return position; }
+        @Override public int getViewTypeCount() { return 2; }
+        @Override public int getItemViewType(int position) { return getItem(position) instanceof String ? 0 : 1; }
+        @Override public boolean areAllItemsEnabled() { return false; }
+        @Override public boolean isEnabled(int position) { return false; }
+        @Override public View getView(int position, View recycled, android.view.ViewGroup parent) {
+            Object item = getItem(position);
+            if (item instanceof String) {
+                TextView heading = recycled == null ? text("", 14, 600, "onSurfaceVariant") : (TextView) recycled;
+                String label = (String) item;
+                boolean empty = label.startsWith("All clear!");
+                theme.styleText(heading, empty ? 22 : 14, empty ? 500 : 600,
+                    label.equals("Overdue") ? "error" : "onSurfaceVariant");
+                heading.setText(label); heading.setGravity(empty ? Gravity.CENTER : Gravity.START);
+                heading.setPadding(px(empty ? 16 : 4), px(empty ? 64 : 16), 0, px(empty ? 64 : 10));
+                return heading;
+            }
+            TaskRow row = recycled == null ? new TaskRow() : (TaskRow) recycled;
+            TaskData.Task task = (TaskData.Task) item;
+            row.name.setText(task.name); row.owner.setText(data.ownerName(task.owner));
+            row.stripe.setBackground(background(task.owner > 0 ? tint(task.owner) : theme.color("outline"), 4, false));
+            String due = "No due date";
+            if (task.due != null) {
+                due = task.due >= today && task.due < tomorrow ? "Today"
+                    : task.due >= tomorrow && task.due < dayAfter ? "Tomorrow" : date.format(new Date(task.due));
+                due += "\n" + time.format(new Date(task.due));
+            }
+            row.when.setText(due);
+            theme.styleText(row.when, 15, 500, task.due != null && task.due < now ? "error" : "onSurfaceVariant");
+            return row;
+        }
+    }
+    private final class TaskRow extends FrameLayout {
+        final TextView name, owner, when;
+        final View stripe;
+        TaskRow() {
+            super(TaskBoard.this.getContext());
+            setPadding(0, 0, 0, px(8));
             LinearLayout row = line(HORIZONTAL); row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(px(18), px(16), px(18), px(16));
             row.setBackground(background(theme.color("surfaceContainerHigh"), 14, false));
-            View stripe = new View(getContext());
-            stripe.setBackground(background(task.owner > 0 ? tint(task.owner) : theme.color("outline"), 4, false));
-            LayoutParams stripeParams = new LayoutParams(px(4), px(42)); stripeParams.rightMargin = px(16); row.addView(stripe, stripeParams);
+            stripe = new View(getContext());
+            LinearLayout.LayoutParams stripeParams = new LinearLayout.LayoutParams(px(4), px(42));
+            stripeParams.rightMargin = px(16); row.addView(stripe, stripeParams);
             LinearLayout title = line(VERTICAL);
-            title.addView(text(task.name, 20, 500, "onSurface"));
-            TextView owner = text(data.ownerName(task.owner), 13, 400, "onSurfaceVariant");
+            name = text("", 20, 500, "onSurface"); title.addView(name);
+            owner = text("", 13, 400, "onSurfaceVariant");
             owner.setPadding(0, px(5), 0, 0); title.addView(owner);
-            row.addView(title, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
-            String due = "No due date";
-            if (task.due != null) {
-                Calendar tomorrow = Calendar.getInstance(); tomorrow.add(Calendar.DAY_OF_YEAR, 1);
-                due = sameDay(task.due, now) ? "Today" : sameDay(task.due, tomorrow.getTimeInMillis()) ? "Tomorrow"
-                    : DateFormat.getDateInstance(DateFormat.MEDIUM).format(new Date(task.due));
-                due += "\n" + DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(task.due));
-            }
-            TextView when = text(due, 15, 500, group.equals("Overdue") ? "error" : "onSurfaceVariant");
+            row.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            when = text("", 15, 500, "onSurfaceVariant");
             when.setGravity(Gravity.END); when.setPadding(px(12), 0, 0, 0);
-            row.addView(when, new LayoutParams(px(140), LayoutParams.WRAP_CONTENT));
-            LayoutParams params = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-            params.bottomMargin = px(8); rows.addView(row, params);
+            row.addView(when, new LinearLayout.LayoutParams(px(140), LinearLayout.LayoutParams.WRAP_CONTENT));
+            addView(row, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
         }
     }
 }

@@ -3,19 +3,25 @@
   "apiVersion": 1,
   "id": "donetick",
   "name": "Donetick Tasks",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "minAndroidSdk": 24,
-  "minAppVersion": "2026.11.14",
+  "minAppVersion": "2026.12.2",
   "entryClass": "com.donetick.kiosk.DonetickPlugin",
   "description": "A family task board with avatar filters and chores ordered by due date.",
   "author": "Donetick",
   "license": "Apache-2.0",
-  "capabilities": ["overlay"],
+  "capabilities": ["overlay", "host.read", "face.recognition"],
   "settings": [
     {"key": "url", "title": "Donetick URL", "type": "string", "default": "https://api.donetick.com"},
     {"key": "token", "title": "Donetick API token", "type": "secret", "default": ""},
     {"key": "refreshSeconds", "title": "Refresh interval", "type": "number", "default": 60, "min": 30, "max": 3600, "step": 1, "unit": "s"},
-    {"key": "showOnStart", "title": "Open task board when enabled", "type": "boolean", "default": true}
+    {"key": "showOnStart", "title": "Open task board when enabled", "type": "boolean", "default": true},
+    {"key": "faceFocus", "title": "Automatically filter by recognized person", "type": "boolean", "default": false, "description": "Optional. Uses Kiosk Face Recognition; never starts the camera or opens the board."},
+    {"key": "faceResetSeconds", "title": "Return to All after person leaves", "type": "number", "default": 30, "min": 5, "max": 300, "step": 1, "unit": "s", "visibleWhen": {"key": "faceFocus", "equals": true}},
+    {"key": "faceMappings", "title": "Recognized person to Donetick user", "type": "list", "default": [], "maxItems": 32, "row": {"title": "person", "subtitle": "owner"}, "visibleWhen": {"key": "faceFocus", "equals": true}, "fields": [
+      {"key": "person", "title": "Kiosk recognized person (e.g. person.mohamad)", "type": "string", "required": true},
+      {"key": "owner", "title": "Donetick user", "type": "string", "choices": "plugin", "emptyText": "Enter your server URL and token, then refresh to load circle members.", "required": true}
+    ]}
   ],
   "commands": [
     {"id": "show", "title": "Show Donetick tasks"},

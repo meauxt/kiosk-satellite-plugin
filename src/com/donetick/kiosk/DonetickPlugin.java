@@ -30,6 +30,12 @@ public final class DonetickPlugin implements KioskPlugin {
         volatile TaskData data;
         volatile String status = "Loading tasks…";
         DonetickClient client;
+        TaskCache cache;
+        TaskData listedChoices; // main thread only
+        FaceFocus focus;
+        String facePerson = ""; // main thread only
+        boolean faceSelected, faceEventSeen;
+        Runnable resetFace;
     }
     @Override public void start(PluginHost host, Map<String, Object> settings) {
         this.host = host;
@@ -39,13 +45,34 @@ public final class DonetickPlugin implements KioskPlugin {
     @Override public void configure(Map<String, Object> settings) {
         Session old = session;
         Session next = new Session();
+        next.focus = new FaceFocus(settings);
         session = next;
         selected = -1;
-        if (old != null) old.cancel();
+        if (old != null) {
+            old.cancel();
+            main.post(() -> cancelFaceReset(old));
+        }
+        configureFaceFocus(next);
         try {
             next.client = new DonetickClient(String.valueOf(settings.get("url")), String.valueOf(settings.get("token")));
         } catch (Exception e) { next.status = e.getMessage(); }
+        // Host remembers choices across restarts; clear another account's names immediately.
+        setOwnerChoices(null);
         publish(next);
+        next.worker.execute(() -> {
+            try {
+                PluginHost h = host;
+                if (h == null || session != next) return;
+                String address = next.client == null ? String.valueOf(settings.get("url")) : next.client.base.toString();
+                next.cache = new TaskCache(h.dataDirectory(), address, String.valueOf(settings.get("token")));
+                TaskData cached = next.cache.load(); // Also discard another account's cache for invalid settings.
+                if (cached != null && next.client != null && session == next) {
+                    next.data = cached;
+                    next.status = "Refreshing tasks…";
+                    publish(next);
+                }
+            } catch (Exception | LinkageError ignored) { /* Older hosts may lack private storage. */ }
+        });
         if (next.client != null) {
             Object value = settings.get("refreshSeconds");
             double raw = value instanceof Number ? ((Number) value).doubleValue() : 60;
@@ -53,16 +80,72 @@ public final class DonetickPlugin implements KioskPlugin {
             next.worker.scheduleWithFixedDelay(() -> refresh(next), 0, seconds, TimeUnit.SECONDS);
         }
     }
+    private void configureFaceFocus(Session s) {
+        PluginHost h = host;
+        if (h == null) return;
+        // Subscribe before requesting a snapshot; ignore it if an event arrives first.
+        try {
+            h.unsubscribe("face.recognition");
+            if (!s.focus.enabled) return;
+            h.subscribe("face.recognition");
+            h.executeCommand("getFaceRecognition", Collections.emptyMap(), (ok, data, error) -> {
+                if (ok && data instanceof Map) {
+                    Map<String, Object> state = new HashMap<>();
+                    for (Map.Entry<?, ?> e : ((Map<?, ?>) data).entrySet())
+                        if (e.getKey() instanceof String) state.put((String) e.getKey(), e.getValue());
+                    main.post(() -> { if (session == s && !s.faceEventSeen) applyFace(s, state); });
+                }
+            });
+        } catch (RuntimeException ignored) { /* Manual filtering still works if host access is unavailable. */ }
+    }
+    private void cancelFaceReset(Session s) {
+        if (s.resetFace != null) main.removeCallbacks(s.resetFace);
+        s.resetFace = null;
+    }
+    private void applyFace(Session s, Map<String, Object> state) {
+        if (session != s || host == null || !s.focus.enabled) return;
+        String person = s.focus.person(state);
+        Integer owner = s.focus.owners.get(person);
+        if (owner != null) {
+            cancelFaceReset(s);
+            if (!person.equals(s.facePerson)) {
+                selected = owner;
+                s.faceSelected = true;
+                publish(s);
+            }
+        } else if (s.faceSelected && s.resetFace == null) {
+            s.resetFace = () -> {
+                s.resetFace = null;
+                if (session != s || host == null || !s.faceSelected) return;
+                s.faceSelected = false;
+                selected = -1;
+                publish(s);
+            };
+            main.postDelayed(s.resetFace, s.focus.resetMillis);
+        }
+        s.facePerson = person;
+    }
+    private void manualSelection(int owner) {
+        selected = owner;
+        Session s = session;
+        if (s != null) {
+            cancelFaceReset(s);
+            s.faceSelected = false;
+        }
+    }
     private void refresh(Session s) {
         if (session != s || host == null || !s.queued.compareAndSet(false, true)) return;
         try {
-            s.data = s.client.fetch();
+            TaskData fetched = s.client.fetch();
+            if (session != s || host == null) return;
+            s.data = fetched;
             s.status = "";
             publish(s); // Show chores before waiting for photos.
             if (s.imagesQueued.compareAndSet(false, true)) {
                 try { s.imageWorker.execute(() -> loadPhotos(s)); }
                 catch (RejectedExecutionException ignored) { s.imagesQueued.set(false); }
             }
+            if (s.cache != null && session == s) s.cache.save(fetched);
         } catch (Exception error) {
             if (error instanceof java.io.IOException && error.getMessage() != null
                     && error.getMessage().startsWith("Donetick")) s.status = error.getMessage();
@@ -91,14 +174,47 @@ public final class DonetickPlugin implements KioskPlugin {
                     if (bitmap != null) s.photos.put(image, bitmap);
                 } catch (Exception ignored) { /* Initials remain if an image is unavailable. */ }
             }
-            publish(s);
+            main.post(() -> {
+                if (host != null && session == s && board != null) board.updatePhotos(s.photos);
+            });
         } finally { s.imagesQueued.set(false); }
     }
     private void publish(Session s) {
         main.post(() -> {
-            if (host == null || session != s || board == null) return;
-            board.update(s.data, s.status, s.photos, selected);
+            if (host == null || session != s) return;
+            if (s.data != null && s.listedChoices != s.data) {
+                setOwnerChoices(s.data);
+                s.listedChoices = s.data;
+            }
+            if (board != null) board.update(s.data, s.status, s.photos, selected);
         });
+    }
+    private void setOwnerChoices(TaskData data) {
+        PluginHost h = host;
+        if (h == null) return;
+        try {
+            h.setSettingChoices("faceMappings.owner", data == null ? new String[0] : data.ownerIds(),
+                data == null ? new String[0] : data.ownerLabels());
+        } catch (RuntimeException | LinkageError ignored) { /* Numeric entry on older hosts. */ }
+    }
+    private void refreshChoices(Map<String, Object> payload) {
+        Session s = session;
+        PluginHost h = host;
+        Object run = payload.get("run");
+        if (s == null || h == null || !(run instanceof String)) return;
+        try {
+            s.worker.execute(() -> {
+                if (session != s || host != h || !h.setupResult((String) run, "running", "Loading Donetick users…")) return;
+                if (s.client != null) refresh(s);
+                main.post(() -> {
+                    if (session != s || host != h) return;
+                    if (s.data != null && s.status.isEmpty()) {
+                        setOwnerChoices(s.data);
+                        h.setupResult((String) run, "success", "Donetick users updated.");
+                    } else h.setupResult((String) run, "error", s.status);
+                });
+            });
+        } catch (RejectedExecutionException ignored) { }
     }
     private void show() {
         PluginHost h = host;
@@ -109,7 +225,7 @@ public final class DonetickPlugin implements KioskPlugin {
             h.showOverlay("tasks", OverlaySpec.fullScreen().layer(OverlaySpec.LAYER_VIEWS), new OverlayFactory() {
                 @Override public View create(Context context, KsTheme theme) {
                     TaskBoard view = new TaskBoard(context, theme, selected,
-                        owner -> selected = owner, () -> executeSafe("refresh"), () -> executeSafe("hide"));
+                        owner -> manualSelection(owner), () -> executeSafe("refresh"), () -> executeSafe("hide"));
                     board = view;
                     Session s = session;
                     if (s != null) view.update(s.data, s.status, s.photos, selected);
@@ -136,7 +252,18 @@ public final class DonetickPlugin implements KioskPlugin {
         }
     }
     @Override public void onEvent(String event, Map<String, Object> payload) {
+        if ("settings.choices".equals(event) && "faceMappings.owner".equals(payload.get("key"))) refreshChoices(payload);
         if ("overlay.closed".equals(event) && "tasks".equals(payload.get("key"))) visible = false;
+        if ("ks.face.recognition".equals(event)) {
+            Session s = session;
+            if (s == null || !s.focus.enabled) return;
+            Map<String, Object> state = new HashMap<>(payload);
+            main.post(() -> {
+                if (session != s) return;
+                s.faceEventSeen = true;
+                applyFace(s, state);
+            });
+        }
     }
     @Override public void stop() {
         host = null;

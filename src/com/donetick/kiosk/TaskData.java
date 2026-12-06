@@ -26,10 +26,30 @@ final class TaskData {
     final List<Person> people;
     final List<Task> tasks;
     final long fetchedAt;
-    TaskData(List<Person> people, List<Task> tasks) {
+    private final Map<Integer, Integer> counts = new HashMap<>();
+    private final Map<Integer, String> names = new HashMap<>();
+    TaskData(List<Person> people, List<Task> tasks) { this(people, tasks, System.currentTimeMillis()); }
+    TaskData(List<Person> people, List<Task> tasks, long fetchedAt) {
         this.people = Collections.unmodifiableList(new ArrayList<>(people));
         this.tasks = Collections.unmodifiableList(new ArrayList<>(tasks));
-        this.fetchedAt = System.currentTimeMillis();
+        this.fetchedAt = fetchedAt;
+        for (Person p : people) names.put(p.id, p.name);
+        for (Task t : tasks) counts.put(t.owner, count(t.owner) + 1);
+    }
+    int count(int owner) { return owner == -1 ? tasks.size() : counts.getOrDefault(owner, 0); }
+    String[] ownerIds() {
+        String[] ids = new String[Math.min(people.size(), 200)];
+        for (int i = 0; i < ids.length; i++) ids[i] = Integer.toString(people.get(i).id);
+        return ids;
+    }
+    String[] ownerLabels() {
+        String[] labels = new String[Math.min(people.size(), 200)];
+        for (int i = 0; i < labels.length; i++) {
+            Person p = people.get(i);
+            String suffix = " (id: " + p.id + ")";
+            labels[i] = p.name.substring(0, Math.min(p.name.length(), 80 - suffix.length())) + suffix;
+        }
+        return labels;
     }
     static JSONArray array(String body) throws Exception {
         Object value = new JSONTokener(body).nextValue();
@@ -96,7 +116,6 @@ final class TaskData {
         return result;
     }
     String ownerName(int owner) {
-        for (Person p : people) if (p.id == owner) return p.name;
-        return "Unassigned";
+        return names.getOrDefault(owner, "Unassigned");
     }
 }

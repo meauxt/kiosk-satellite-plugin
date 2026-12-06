@@ -7,7 +7,10 @@ import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.nio.file.Files;
 
 public final class DonetickTest {
     private static int checks;
@@ -26,8 +29,42 @@ public final class DonetickTest {
     }
     private interface Throwing { void run() throws Exception; }
     public static void main(String[] args) throws Exception {
-        model(); dates(); network();
+        model(); dates(); network(); faceFocus(); cache();
         System.out.println("Donetick: " + checks + " checks passed");
+    }
+    private static Map<String, Object> mapping(String person, String owner) {
+        Map<String, Object> row = new HashMap<>();
+        row.put("person", person); row.put("owner", owner);
+        return row;
+    }
+    private static void faceFocus() {
+        Map<String, Object> settings = new HashMap<>();
+        FaceFocus off = new FaceFocus(settings);
+        check(!off.enabled && off.resetMillis == 30000, "Face focus defaults off with 30s reset");
+        Map<String, Object> state = new HashMap<>();
+        state.put("enabled", true); state.put("person", "person.alex");
+        check(off.person(state).isEmpty(), "Off ignores recognition");
+        settings.put("faceFocus", true);
+        settings.put("faceMappings", Arrays.asList(mapping("person.alex", "7"), mapping("person.sam", "8"),
+            mapping("Alex", "9"), mapping("person.zero", "0"), mapping("person.bad", "oops"),
+            mapping("person.huge", "2147483648"), "not a row"));
+        FaceFocus focus = new FaceFocus(settings);
+        check(focus.owners.size() == 2 && focus.owners.get("person.alex") == 7, "Only stable valid mappings");
+        check(focus.person(state).equals("person.alex"), "Recognized stable person");
+        state.put("present", false);
+        check(focus.person(state).isEmpty(), "Absent ignores stale person");
+        state.remove("present"); state.put("enabled", false);
+        check(focus.person(state).isEmpty(), "Recognition disabled");
+        state.put("enabled", true); state.put("person", 7);
+        check(focus.person(state).isEmpty(), "Malformed person ignored");
+        settings.put("faceMappings", Arrays.asList(mapping("person.alex", "7"), mapping("person.alex", "8")));
+        check(new FaceFocus(settings).owners.isEmpty(), "Ambiguous mappings ignored");
+        settings.put("faceResetSeconds", Double.NaN);
+        check(new FaceFocus(settings).resetMillis == 30000, "Invalid timeout defaults");
+        settings.put("faceResetSeconds", 1);
+        check(new FaceFocus(settings).resetMillis == 5000, "Timeout minimum");
+        settings.put("faceResetSeconds", 999);
+        check(new FaceFocus(settings).resetMillis == 300000, "Timeout maximum");
     }
     private static void model() throws Exception {
         String members = "[{\"id\":99,\"userId\":7,\"displayName\":\"Alex\",\"image\":\"/photo.png\"},"
@@ -59,6 +96,37 @@ public final class DonetickTest {
         try { TaskData.parse("{}", "[]"); } catch (Exception expected) { failed = true; }
         check(failed, "Unexpected format is an error, not an empty list");
     }
+    private static void cache() throws Exception {
+        File directory = Files.createTempDirectory("donetick-cache-test").toFile();
+        File snapshot = new File(directory, "tasks-v1.json");
+        try {
+            TaskCache cache = new TaskCache(directory.toString(), "https://example.com/", "secret-a");
+            check(cache.load() == null, "Missing cache is safe");
+            TaskData data = TaskData.parse("[{\"userId\":1,\"displayName\":\"Mo\",\"image\":\"/avatar\"}]",
+                "[{\"id\":7,\"name\":\"Test\",\"assignedTo\":1,\"nextDueDate\":\"2030-01-01T10:00:00Z\"},{\"id\":8}]");
+            cache.save(data);
+            TaskData restored = cache.load();
+            check(restored != null && restored.fetchedAt == data.fetchedAt, "Cache preserves last successful update time");
+            check(restored.people.get(0).name.equals("Mo") && restored.people.get(0).image.equals("/avatar"), "Cached member metadata");
+            check(restored.tasks.get(0).due.equals(data.tasks.get(0).due) && restored.tasks.get(1).due == null, "Cached due and undated tasks");
+            check(restored.count(1) == 1 && restored.count(0) == 1 && restored.count(-1) == 2, "Cached task counts rebuilt");
+            check(restored.ownerIds()[0].equals("1") && restored.ownerLabels()[0].equals("Mo (id: 1)"), "Picker shows name, stores user ID");
+            String disk = new String(Files.readAllBytes(snapshot.toPath()), StandardCharsets.UTF_8);
+            check(!disk.contains("secret-a"), "Cache never stores API token");
+            check(new TaskCache(directory.toString(), "https://example.com/", "secret-b").load() == null && !snapshot.exists(), "Credential change deletes old account cache");
+            cache.save(data);
+            check(new TaskCache(directory.toString(), "https://other.example/", "secret-a").load() == null, "Server change isolates cache");
+            Files.write(snapshot.toPath(), "broken".getBytes(StandardCharsets.UTF_8));
+            check(cache.load() == null && !snapshot.exists(), "Corrupt cache discarded");
+            try (RandomAccessFile out = new RandomAccessFile(snapshot, "rw")) { out.setLength(8 * 1024 * 1024 + 1); }
+            check(cache.load() == null && !snapshot.exists(), "Oversized cache discarded");
+            cache.save(data);
+            check(cache.load() != null, "Cache recovers after invalid data");
+        } finally {
+            for (File file : directory.listFiles()) file.delete();
+            directory.delete();
+        }
+    }
     private static void dates() {
         Long epoch = TaskData.parseDue("2026-01-02T10:00:00Z");
         check(epoch != null, "RFC3339 UTC");
@@ -74,12 +142,18 @@ public final class DonetickTest {
     private static void network() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         HttpServer external = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        ExecutorService handlers = Executors.newFixedThreadPool(4);
+        server.setExecutor(handlers);
+        CountDownLatch bothRequests = new CountDownLatch(2);
+        AtomicBoolean probeParallel = new AtomicBoolean(true);
         AtomicInteger code = new AtomicInteger(200), tokenSeen = new AtomicInteger(), externalToken = new AtomicInteger(), redirectHits = new AtomicInteger();
         server.createContext("/prefix/eapi/v1/circle/members", e -> {
+            if (probeParallel.get() && !awaitBoth(bothRequests)) { reply(e, 503, "Requests were sequential"); return; }
             if ("test-secret".equals(e.getRequestHeaders().getFirst("secretkey"))) tokenSeen.incrementAndGet();
             reply(e, code.get(), "[{\"userId\":1,\"displayName\":\"Alex\"}]");
         });
         server.createContext("/prefix/eapi/v1/chore", e -> {
+            if (probeParallel.get() && !awaitBoth(bothRequests)) { reply(e, 503, "Requests were sequential"); return; }
             if ("test-secret".equals(e.getRequestHeaders().getFirst("secretkey"))) tokenSeen.incrementAndGet();
             reply(e, 200, "[{\"id\":1,\"name\":\"Test\",\"assignedTo\":1}]");
         });
@@ -99,6 +173,8 @@ public final class DonetickTest {
             String origin = "http://127.0.0.1:" + server.getAddress().getPort();
             DonetickClient client = new DonetickClient(origin + "/prefix/", "test-secret");
             check(client.fetch().tasks.size() == 1, "Token API fetch with reverse proxy prefix");
+            check(bothRequests.getCount() == 0, "Members and chores requests overlap");
+            probeParallel.set(false);
             check(tokenSeen.get() == 2, "secretkey header on both API endpoints");
             check(client.avatar("/avatar").length == 5 && tokenSeen.get() == 3, "Same-origin avatar authentication");
             client.avatar("http://127.0.0.1:" + external.getAddress().getPort() + "/photo");
@@ -119,6 +195,11 @@ public final class DonetickTest {
             Thread.currentThread().interrupt();
             fails(client::fetch, "");
             Thread.interrupted();
-        } finally { server.stop(0); external.stop(0); }
+        } finally { server.stop(0); external.stop(0); handlers.shutdownNow(); }
+    }
+    private static boolean awaitBoth(CountDownLatch requests) {
+        requests.countDown();
+        try { return requests.await(5, TimeUnit.SECONDS); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
     }
 }

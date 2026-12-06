@@ -34,6 +34,23 @@ class ManifestTest(unittest.TestCase):
                 default_stop = (setting['default'] - low) / step
                 self.assertAlmostEqual(default_stop, round(default_stop), places=5)
 
+    def test_face_focus_is_optional_and_declares_permissions(self):
+        manifest = json.loads((ROOT / 'kiosk-satellite-plugin.json').read_text())
+        settings = {s['key']: s for s in manifest['settings']}
+        self.assertIs(settings['faceFocus']['default'], False)
+        self.assertTrue({'host.read', 'face.recognition'} <= set(manifest['capabilities']))
+        for key in ['faceMappings', 'faceResetSeconds']:
+            self.assertEqual(settings[key]['visibleWhen'], {'key': 'faceFocus', 'equals': True})
+        self.assertEqual(settings['faceMappings']['default'], [])
+        self.assertEqual(settings['faceMappings']['row']['title'], 'person')
+        self.assertEqual({f['key'] for f in settings['faceMappings']['fields']}, {'person', 'owner'})
+        owner = next(f for f in settings['faceMappings']['fields'] if f['key'] == 'owner')
+        self.assertEqual(owner['type'], 'string')
+        self.assertEqual(owner['choices'], 'plugin')
+        self.assertIn('refresh', owner['emptyText'])
+        reset = settings['faceResetSeconds']
+        self.assertEqual((reset['min'], reset['max'], reset['default']), (5, 300, 30))
+
     def test_refresh_range_matches_runtime_limits(self):
         manifest = json.loads((ROOT / 'kiosk-satellite-plugin.json').read_text())
         refresh = next(s for s in manifest['settings'] if s['key'] == 'refreshSeconds')

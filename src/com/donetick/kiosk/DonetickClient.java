@@ -4,6 +4,7 @@ package com.donetick.kiosk;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.*;
 
 final class DonetickClient {
     final URL base;
@@ -22,9 +23,26 @@ final class DonetickClient {
         this.token = token.trim();
     }
     TaskData fetch() throws Exception {
-        String members = new String(request(new URL(base, "eapi/v1/circle/members"), true, 4 * 1024 * 1024), StandardCharsets.UTF_8);
-        String chores = new String(request(new URL(base, "eapi/v1/chore"), true, 4 * 1024 * 1024), StandardCharsets.UTF_8);
-        return TaskData.parse(members, chores);
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+        ExecutorService requests = Executors.newFixedThreadPool(2);
+        Future<String> members = requests.submit(() -> json("eapi/v1/circle/members"));
+        Future<String> chores = requests.submit(() -> json("eapi/v1/chore"));
+        try {
+            return TaskData.parse(members.get(), chores.get());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException();
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof Exception) throw (Exception) cause;
+            throw new IOException("Unable to load Donetick", cause);
+        } finally {
+            members.cancel(true); chores.cancel(true);
+            requests.shutdownNow();
+        }
+    }
+    private String json(String path) throws IOException {
+        return new String(request(new URL(base, path), true, 4 * 1024 * 1024), StandardCharsets.UTF_8);
     }
     byte[] avatar(String path) throws IOException {
         URL url = new URL(base, path);

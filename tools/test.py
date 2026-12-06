@@ -38,5 +38,5 @@ with tempfile.TemporaryDirectory(prefix='donetick-tests-') as tmp:
 
 subprocess.run([sys.executable, str(ROOT / 'tests' / 'test_manifest.py')], check=True)
 
-for test in ['test_android_sdk.py', 'test_plugin_manifest.py', 'test_plugin_assets.py']:
+for test in ['test_android_sdk.py', 'test_plugin_manifest.py', 'test_plugin_assets.py', 'test_bump_version.py']:
     subprocess.run([sys.executable, str(ROOT / 'tools' / test)], check=True)
