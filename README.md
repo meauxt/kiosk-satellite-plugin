@@ -24,7 +24,7 @@ Only chores visible to the token's owner are returned. A token does not bypass D
 ## Install and configure
 
 1. Build locally (below), or obtain the ZIP from a published release.
-2. On the kiosk or in Remote Admin, open **Plugin Manager → Developer Tools → Install from ZIP** and choose `dist/donetick-0.1.0.zip`.
+2. On the kiosk or in Remote Admin, open **Plugin Manager → Developer Tools → Install from ZIP** and choose `dist/donetick-0.1.1.zip`.
 3. Review/trust the plugin and open its settings:
    - **Donetick URL:** defaults to `https://api.donetick.com`. For self-hosting, enter your server origin, optionally including a reverse-proxy prefix, e.g. `https://home.example/donetick`. Do not append `/eapi/v1`.
    - **Donetick API token:** create a token in Donetick and paste it into the secret setting. This is not your login password or a GitHub token.

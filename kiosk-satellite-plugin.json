@@ -3,7 +3,7 @@
   "apiVersion": 1,
   "id": "donetick",
   "name": "Donetick Tasks",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "minAndroidSdk": 24,
   "minAppVersion": "2026.11.14",
   "entryClass": "com.donetick.kiosk.DonetickPlugin",
@@ -14,7 +14,7 @@
   "settings": [
     {"key": "url", "title": "Donetick URL", "type": "string", "default": "https://api.donetick.com"},
     {"key": "token", "title": "Donetick API token", "type": "secret", "default": ""},
-    {"key": "refreshSeconds", "title": "Refresh interval (seconds, minimum 30)", "type": "number", "default": 60},
+    {"key": "refreshSeconds", "title": "Refresh interval", "type": "number", "default": 60, "min": 30, "max": 3600, "step": 1, "unit": "s"},
     {"key": "showOnStart", "title": "Open task board when enabled", "type": "boolean", "default": true}
   ],
   "commands": [

@@ -36,5 +36,7 @@ with tempfile.TemporaryDirectory(prefix='donetick-tests-') as tmp:
     subprocess.run([tool('javac'), '--release', '8', '-cp', os.pathsep.join([str(jar), str(platform)]), '-d', str(classes), *map(str, sources)], check=True)
     subprocess.run([tool('java'), '-ea', '-cp', os.pathsep.join([str(classes), str(jar), str(platform)]), 'com.donetick.kiosk.DonetickTest'], check=True)
 
+subprocess.run([sys.executable, str(ROOT / 'tests' / 'test_manifest.py')], check=True)
+
 for test in ['test_android_sdk.py', 'test_plugin_manifest.py', 'test_plugin_assets.py']:
     subprocess.run([sys.executable, str(ROOT / 'tools' / test)], check=True)
