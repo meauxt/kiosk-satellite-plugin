@@ -34,7 +34,12 @@ final class TaskBoard extends LinearLayout {
     private TaskAdapter adapter;
     private TextView notice, summary, switchMessage;
     private FrameLayout switchAvatar;
-    private LinearLayout switchBar;
+    private LinearLayout switchBar, successBar;
+    private TextView successHeading, successMessage;
+    private String successTitle = "", successTask = "";
+    private final Runnable hideSuccess = () -> {
+        successTitle = ""; successTask = ""; renderFeedback();
+    };
     private int promptOwner;
     private String promptPerson = "", promptName = "";
     private Runnable promptYes;
@@ -48,7 +53,26 @@ final class TaskBoard extends LinearLayout {
         build();
     }
     @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); postDelayed(clock, 60000); }
-    @Override protected void onDetachedFromWindow() { removeCallbacks(clock); super.onDetachedFromWindow(); }
+    @Override protected void onDetachedFromWindow() {
+        removeCallbacks(clock); removeCallbacks(hideSuccess);
+        successTitle = ""; successTask = ""; renderFeedback();
+        super.onDetachedFromWindow();
+    }
+    void actionSucceeded(String task, boolean skip) {
+        successTitle = skip ? "Task skipped" : "Task completed";
+        successTask = task;
+        removeCallbacks(hideSuccess);
+        renderFeedback();
+        postDelayed(hideSuccess, 5000);
+    }
+    private void renderFeedback() {
+        if (successBar == null) return;
+        boolean visible = !successTitle.isEmpty();
+        successBar.setVisibility(visible ? VISIBLE : GONE);
+        successHeading.setText(successTitle); successMessage.setText(successTask);
+        int cards = (visible ? 1 : 0) + (promptPerson.isEmpty() ? 0 : 1);
+        taskList.setPadding(0, 0, 0, px(cards * 112));
+    }
     void restyle(KsTheme theme) { this.theme = theme; build(); render(); }
     @Override protected void onMeasure(int widthSpec, int heightSpec) {
         // Use the actual overlay space and host UI scale, not physical screen inches.
@@ -71,8 +95,8 @@ final class TaskBoard extends LinearLayout {
     private void renderPrompt() {
         boolean visible = !promptPerson.isEmpty();
         switchBar.setVisibility(visible ? VISIBLE : GONE);
-        // Let the final task scroll clear of the floating recognition card.
-        taskList.setPadding(0, 0, 0, visible ? px(112) : 0);
+        // Let the final task scroll clear of the floating feedback cards.
+        renderFeedback();
         switchMessage.setText(visible ? promptName : "");
         switchBar.setContentDescription(visible ? promptName + " recognized. Switch to their tasks?" : "");
         switchAvatar.removeAllViews();
@@ -199,10 +223,30 @@ final class TaskBoard extends LinearLayout {
         identity.addView(text("Switch tasks?", 13, 400, "onSurfaceVariant"));
         switchBar.addView(identity, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
         switchBar.addView(button("Switch", true, () -> { if (promptYes != null) promptYes.run(); }));
+        LinearLayout feedback = line(VERTICAL);
+        successBar = line(HORIZONTAL); successBar.setGravity(Gravity.CENTER_VERTICAL);
+        successBar.setPadding(px(14), px(12), px(18), px(12));
+        successBar.setBackground(background(theme.color("surfaceContainerHigh"), 36, true));
+        successBar.setElevation(px(8));
+        TextView check = text("✓", 24, 600, "onPrimary");
+        check.setGravity(Gravity.CENTER);
+        check.setBackground(background(theme.color("primary"), 100, false));
+        check.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        successBar.addView(check, new LayoutParams(px(48), px(48)));
+        LinearLayout message = line(VERTICAL); message.setPadding(px(12), 0, 0, 0);
+        successHeading = text("", 18, 600, "onSurface"); message.addView(successHeading);
+        successMessage = text("", 14, 400, "onSurfaceVariant");
+        successMessage.setMaxLines(2); successMessage.setEllipsize(TextUtils.TruncateAt.END);
+        message.addView(successMessage);
+        successBar.addView(message, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        successBar.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        LayoutParams successParams = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        successParams.bottomMargin = px(8); feedback.addView(successBar, successParams);
+        feedback.addView(switchBar, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         FrameLayout.LayoutParams promptParams = new FrameLayout.LayoutParams(
             compact ? LayoutParams.MATCH_PARENT : px(420), LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START);
         promptParams.setMargins(px(4), px(8), px(4), px(12));
-        agenda.addView(switchBar, promptParams);
+        agenda.addView(feedback, promptParams);
         renderPrompt();
     }
     private void renderChips() {

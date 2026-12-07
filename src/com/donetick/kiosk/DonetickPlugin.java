@@ -158,6 +158,7 @@ public final class DonetickPlugin implements KioskPlugin {
         Session s = session;
         if (s == null || s.client == null || s.actionNeedsRefresh || owner <= 0 || selected != owner || s.data == null
                 || !s.data.tasks.contains(task) || !s.acting.compareAndSet(false, true)) return;
+        final TaskBoard actionBoard = board;
         if (board != null) board.actionBusy(true);
         try {
             s.worker.execute(() -> {
@@ -165,6 +166,11 @@ public final class DonetickPlugin implements KioskPlugin {
                     if (session != s || host == null) return;
                     s.actionNeedsRefresh = true;
                     s.client.act(task.id, owner, skip);
+                    main.post(() -> {
+                        if (session == s && host != null && board == actionBoard
+                                && actionBoard != null && actionBoard.isShown())
+                            actionBoard.actionSucceeded(task.name, skip);
+                    });
                     refresh(s);
                     if (!s.status.isEmpty()) s.status = "Task " + (skip ? "skipped" : "completed")
                         + ", but refresh failed. Refresh before acting again.";
