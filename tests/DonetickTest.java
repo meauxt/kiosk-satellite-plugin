@@ -271,6 +271,15 @@ public final class DonetickTest {
             if ("test-secret".equals(e.getRequestHeaders().getFirst("secretkey"))) tokenSeen.incrementAndGet();
             reply(e, 200, "[{\"id\":1,\"name\":\"Test\",\"assignedTo\":1}]");
         });
+        AtomicInteger writes = new AtomicInteger();
+        server.createContext("/prefix/api/v1/chores/1/", e -> {
+            boolean valid = "POST".equals(e.getRequestMethod())
+                && "test-secret".equals(e.getRequestHeaders().getFirst("secretkey"))
+                && "7".equals(e.getRequestHeaders().getFirst("X-Impersonate-User-ID"))
+                && (e.getRequestURI().getPath().endsWith("/do") || e.getRequestURI().getPath().endsWith("/skip"));
+            if (valid) writes.incrementAndGet();
+            reply(e, valid ? code.get() : 400, "{}");
+        });
         server.createContext("/avatar", e -> {
             if (e.getRequestHeaders().getFirst("secretkey") != null) tokenSeen.incrementAndGet();
             reply(e, 200, "image");
@@ -300,6 +309,18 @@ public final class DonetickTest {
                 code.set(status);
                 fails(client::fetch, status == 429 ? "rate limit" : Integer.toString(status));
             }
+            code.set(200);
+            client.act(1, 7, false);
+            client.act(1, 7, true);
+            check(writes.get() == 2, "Complete and skip POST as selected user with proxy prefix");
+            fails(() -> client.act(1, -1, false), "Select");
+            fails(() -> client.act(1, 0, true), "Select");
+            check(writes.get() == 2, "All and Unassigned never submit actions");
+            code.set(403);
+            fails(() -> client.act(1, 7, false), "impersonation");
+            code.set(302);
+            fails(() -> client.act(1, 7, true), "302");
+            check(writes.get() == 4, "Failed writes are not retried");
             fails(() -> new DonetickClient("file:///etc/passwd", "t"), "valid http(s)");
             fails(() -> new DonetickClient("https://user:pass@example.com", "t"), "valid http(s)");
             fails(() -> new DonetickClient("https://example.com?token=t", "t"), "valid http(s)");

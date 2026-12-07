@@ -2,9 +2,12 @@
 package com.donetick.kiosk;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
@@ -21,39 +24,82 @@ final class TaskBoard extends LinearLayout {
     private Map<String, Bitmap> photos = Collections.emptyMap();
     private int selected;
     private final IntConsumer selection;
+    interface TaskAction { void run(TaskData.Task task, int owner, boolean skip); }
+    private final TaskAction action;
+    private boolean actionBusy;
     private final Runnable refresh, close;
+    private boolean compact;
     private LinearLayout chips;
     private ListView taskList;
     private TaskAdapter adapter;
     private TextView notice, summary, switchMessage;
+    private FrameLayout switchAvatar;
     private LinearLayout switchBar;
+    private int promptOwner;
     private String promptPerson = "", promptName = "";
     private Runnable promptYes;
     private final Runnable clock = new Runnable() {
         @Override public void run() { renderRows(); postDelayed(this, 60000); }
     };
-    TaskBoard(Context context, KsTheme theme, int selected, IntConsumer selection, Runnable refresh, Runnable close) {
+    TaskBoard(Context context, KsTheme theme, int selected, IntConsumer selection, Runnable refresh, Runnable close, TaskAction action) {
         super(context);
         this.theme = theme; this.selected = selected;
-        this.selection = selection; this.refresh = refresh; this.close = close;
+        this.selection = selection; this.refresh = refresh; this.close = close; this.action = action;
         build();
     }
     @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); postDelayed(clock, 60000); }
     @Override protected void onDetachedFromWindow() { removeCallbacks(clock); super.onDetachedFromWindow(); }
     void restyle(KsTheme theme) { this.theme = theme; build(); render(); }
-    void switchPrompt(String person, String name, Runnable yes) {
+    @Override protected void onMeasure(int widthSpec, int heightSpec) {
+        // Use the actual overlay space and host UI scale, not physical screen inches.
+        boolean next = (MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED
+                && MeasureSpec.getSize(widthSpec) < px(600))
+            || (MeasureSpec.getMode(heightSpec) != MeasureSpec.UNSPECIFIED
+                && MeasureSpec.getSize(heightSpec) < px(480));
+        if (next != compact) {
+            compact = next;
+            build(); render();
+        }
+        super.onMeasure(widthSpec, heightSpec);
+    }
+    void switchPrompt(String person, String name, int owner, Runnable yes) {
         promptYes = yes;
-        if (promptPerson.equals(person) && promptName.equals(name)) return;
-        promptPerson = person; promptName = name;
+        if (promptPerson.equals(person) && promptName.equals(name) && promptOwner == owner) return;
+        promptPerson = person; promptName = name; promptOwner = owner;
         renderPrompt();
     }
     private void renderPrompt() {
-        switchBar.setVisibility(promptPerson.isEmpty() ? GONE : VISIBLE);
-        switchMessage.setText(promptPerson.isEmpty() ? "" : "Switch to " + promptName + "’s tasks?");
+        boolean visible = !promptPerson.isEmpty();
+        switchBar.setVisibility(visible ? VISIBLE : GONE);
+        // Let the final task scroll clear of the floating recognition card.
+        taskList.setPadding(0, 0, 0, visible ? px(112) : 0);
+        switchMessage.setText(visible ? promptName : "");
+        switchBar.setContentDescription(visible ? promptName + " recognized. Switch to their tasks?" : "");
+        switchAvatar.removeAllViews();
+        if (!visible) return;
+        String image = "";
+        if (data != null) for (TaskData.Person person : data.people)
+            if (person.id == promptOwner) { image = person.image; break; }
+        switchAvatar.setBackground(background(tint(promptOwner), 100, false));
+        Bitmap bitmap = photos.get(image);
+        View avatar;
+        if (bitmap != null) {
+            ImageView picture = new ImageView(getContext()); picture.setImageBitmap(bitmap);
+            picture.setScaleType(ImageView.ScaleType.CENTER_CROP); avatar = picture;
+        } else {
+            TextView initial = text(promptName.isEmpty() ? "?" : promptName.substring(0,
+                promptName.offsetByCodePoints(0, 1)).toUpperCase(Locale.getDefault()), 22, 600, "onSurface");
+            initial.setGravity(Gravity.CENTER); avatar = initial;
+        }
+        avatar.setBackground(background(theme.color("surfaceContainerHigh"), 100, false));
+        avatar.setClipToOutline(true);
+        avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        switchAvatar.addView(avatar, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
     }
     void updatePhotos(Map<String, Bitmap> photos) {
         this.photos = photos;
         renderChips(); // Photo downloads never invalidate the task list.
+        if (!promptPerson.isEmpty()) renderPrompt();
     }
     void update(TaskData data, String status, Map<String, Bitmap> photos, int selected) {
         boolean unchanged = this.data == data && this.status.equals(status) && this.selected == selected;
@@ -66,6 +112,18 @@ final class TaskBoard extends LinearLayout {
         }
         if (unchanged) updatePhotos(photos); else render();
     }
+    void actionBusy(boolean busy) { actionBusy = busy; renderRows(); }
+    private void confirm(TaskData.Task task, boolean skip) {
+        if (actionBusy || selected <= 0 || data == null) return;
+        final int actor = selected;
+        new android.app.AlertDialog.Builder(getContext())
+            .setTitle((skip ? "Skip" : "Complete") + " task?")
+            .setMessage(task.name + "\nAs " + data.ownerName(actor))
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton(skip ? "Skip" : "Complete", (dialog, which) -> {
+                if (!actionBusy && selected == actor) action.run(task, actor, skip);
+            }).show();
+    }
     private int px(float value) { return theme.px(value); }
     private LinearLayout line(int orientation) {
         LinearLayout layout = new LinearLayout(getContext()); layout.setOrientation(orientation); return layout;
@@ -77,47 +135,74 @@ final class TaskBoard extends LinearLayout {
         GradientDrawable shape = new GradientDrawable(); shape.setColor(color); shape.setCornerRadius(px(radius));
         if (border) shape.setStroke(px(1), theme.color("outlineVariant")); return shape;
     }
-    private TextView button(String title, Runnable action) {
-        TextView button = text(title, 15, 500, "primary");
-        button.setGravity(Gravity.CENTER); button.setMinHeight(px(48));
+    private Button button(String title, Runnable action) {
+        return button(title, false, action);
+    }
+    private Button button(String title, boolean filled, Runnable action) {
+        Button button = new Button(getContext());
+        theme.stylePill(button, filled);
+        button.setText(title); button.setSingleLine(true); button.setIncludeFontPadding(false);
+        button.setMinHeight(px(48)); button.setMinimumHeight(px(48));
         button.setPadding(px(16), 0, px(16), 0);
-        button.setBackground(background(theme.color("surfaceContainerHigh"), 24, false));
-        button.setOnClickListener(v -> action.run()); button.setFocusable(true); return button;
+        if (!filled) {
+            GradientDrawable shape = background(Color.TRANSPARENT, 24, true);
+            button.setBackground(new RippleDrawable(ColorStateList.valueOf(
+                blend(theme.color("surface"), theme.color("primary"), .18f)), shape,
+                background(Color.WHITE, 24, false)));
+        }
+        button.setOnClickListener(v -> action.run()); return button;
     }
     private void build() {
         removeAllViews(); setOrientation(VERTICAL);
-        setBackgroundColor(theme.color("surface")); setPadding(px(20), px(16), px(20), px(12));
+        setBackgroundColor(theme.color("surface"));
+        setPadding(px(compact ? 12 : 20), px(compact ? 4 : 16), px(compact ? 12 : 20), px(compact ? 4 : 12));
         LinearLayout header = line(HORIZONTAL); header.setGravity(Gravity.CENTER_VERTICAL);
-        header.addView(text("Donetick", 26, 600, "onSurface"), new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
-        header.addView(button("Refresh", refresh));
+        header.addView(text("Donetick", compact ? 20 : 26, 600, "onSurface"), new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        header.addView(button("Refresh", refresh), new LayoutParams(LayoutParams.WRAP_CONTENT, px(48)));
         TextView closeButton = button("Close", close);
-        LayoutParams closeParams = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        LayoutParams closeParams = new LayoutParams(LayoutParams.WRAP_CONTENT, px(48));
         closeParams.leftMargin = px(8); header.addView(closeButton, closeParams);
-        addView(header);
+        addView(header, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         HorizontalScrollView rail = new HorizontalScrollView(getContext());
         rail.setHorizontalScrollBarEnabled(false); rail.setFillViewport(true);
-        chips = line(HORIZONTAL); chips.setGravity(Gravity.CENTER);
-        chips.setPadding(0, px(20), 0, px(20)); rail.addView(chips);
-        addView(rail, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        chips = line(HORIZONTAL); chips.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        chips.setPadding(0, px(compact ? 6 : 20), 0, px(compact ? 6 : 20)); rail.addView(chips);
+        // On phones these controls scroll with the agenda, leaving only the toolbar fixed.
+        LinearLayout agendaHeader = compact ? line(VERTICAL) : this;
+        agendaHeader.addView(rail, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         notice = text(status, 14, 400, "onSurfaceVariant");
-        notice.setPadding(px(14), px(12), px(14), px(12)); addView(notice);
-        summary = text("", 13, 400, "onSurfaceVariant"); summary.setPadding(0, px(8), 0, px(12)); addView(summary);
+        notice.setPadding(px(14), px(compact ? 6 : 12), px(14), px(compact ? 6 : 12)); agendaHeader.addView(notice);
+        summary = text("", 13, 400, "onSurfaceVariant");
+        summary.setPadding(0, px(compact ? 4 : 8), 0, px(compact ? 6 : 12)); agendaHeader.addView(summary);
         taskList = new ListView(getContext());
         taskList.setDivider(null); taskList.setDividerHeight(0);
         taskList.setCacheColorHint(Color.TRANSPARENT);
+        if (compact) taskList.addHeaderView(agendaHeader, null, false);
         adapter = new TaskAdapter(); taskList.setAdapter(adapter);
-        addView(taskList, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
-        // The SDK has no stock snackbar API; use the host theme for an in-board bottom snackbar.
+        FrameLayout agenda = new FrameLayout(getContext());
+        agenda.addView(taskList, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        addView(agenda, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
+        // Plugin-owned recognition card, floating bottom-left like the host's face toast.
         switchBar = line(HORIZONTAL); switchBar.setGravity(Gravity.CENTER_VERTICAL);
-        switchBar.setPadding(px(16), px(8), px(8), px(8));
-        switchBar.setBackground(background(theme.color("surfaceContainerHigh"), 14, true));
-        switchBar.setElevation(px(6));
-        switchMessage = text("", 16, 500, "onSurface");
+        switchBar.setPadding(px(10), px(12), px(14), px(12));
+        switchBar.setBackground(background(theme.color("surfaceContainerHigh"), 36, true));
+        switchBar.setElevation(px(8));
+        switchAvatar = new FrameLayout(getContext());
+        switchAvatar.setPadding(px(3), px(3), px(3), px(3));
+        switchBar.addView(switchAvatar, new LayoutParams(px(56), px(56)));
+        LinearLayout identity = line(VERTICAL);
+        identity.setPadding(px(12), 0, px(12), 0);
+        switchMessage = text("", 20, 600, "onSurface");
+        switchMessage.setSingleLine(true); switchMessage.setEllipsize(TextUtils.TruncateAt.END);
         switchMessage.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        switchBar.addView(switchMessage, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
-        switchBar.addView(button("Yes", () -> { if (promptYes != null) promptYes.run(); }));
-        LayoutParams promptParams = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        promptParams.topMargin = px(8); addView(switchBar, promptParams);
+        identity.addView(switchMessage);
+        identity.addView(text("Switch tasks?", 13, 400, "onSurfaceVariant"));
+        switchBar.addView(identity, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        switchBar.addView(button("Switch", true, () -> { if (promptYes != null) promptYes.run(); }));
+        FrameLayout.LayoutParams promptParams = new FrameLayout.LayoutParams(
+            compact ? LayoutParams.MATCH_PARENT : px(420), LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START);
+        promptParams.setMargins(px(4), px(8), px(4), px(12));
+        agenda.addView(switchBar, promptParams);
         renderPrompt();
     }
     private void renderChips() {
@@ -135,6 +220,7 @@ final class TaskBoard extends LinearLayout {
         notice.setText(status + (data != null && !status.isEmpty() ? " Showing last successful update." : ""));
         notice.setBackground(background(theme.color("surfaceContainerHigh"), 14, false));
         renderRows();
+        renderPrompt();
     }
     private int tint(int id) {
         int[] colors = {0xff81b3e8, 0xffb69adf, 0xff7cc7ad, 0xffe4ae77, 0xffdf91aa, 0xff83c5d3};
@@ -149,12 +235,12 @@ final class TaskBoard extends LinearLayout {
         boolean active = selected == id;
         LinearLayout chip = line(HORIZONTAL); chip.setGravity(Gravity.CENTER_VERTICAL);
         int color = id == -1 ? theme.color("primary") : tint(id);
-        // Like the host calendar, every person gets a softly filled pill, not an outline.
+        // Keep person tints, but make selection explicit rather than relying on color alone.
         float fill = theme.isDark() ? (active ? .38f : .22f) : (active ? .30f : .17f);
         GradientDrawable pill = background(blend(theme.color("surface"), color, fill), 32, false);
-        if (active) pill.setStroke(px(1), blend(theme.color("surface"), color, .55f));
+        if (active) pill.setStroke(px(2), theme.color("primary"));
         chip.setBackground(pill);
-        chip.setPadding(px(8), px(8), px(22), px(8));
+        chip.setPadding(px(8), px(compact ? 6 : 8), px(compact ? 12 : 22), px(compact ? 6 : 8));
         Bitmap bitmap = photos.get(image);
         View avatar;
         if (bitmap != null) {
@@ -167,18 +253,26 @@ final class TaskBoard extends LinearLayout {
         }
         avatar.setBackground(background(blend(Color.BLACK, color, .62f), 100, false));
         avatar.setClipToOutline(true);
-        chip.addView(avatar, new LayoutParams(px(44), px(44)));
-        TextView label = text(name, 18, 500, "onSurface");
+        chip.addView(avatar, new LayoutParams(px(compact ? 32 : 44), px(compact ? 32 : 44)));
+        TextView label = text(name, compact ? 15 : 18, active ? 600 : 500, "onSurface");
         label.setSingleLine(true); label.setIncludeFontPadding(false);
-        label.setPadding(px(14), 0, 0, 0); chip.addView(label);
+        label.setPadding(px(compact ? 8 : 14), 0, 0, 0); chip.addView(label);
         TextView total = text(String.valueOf(count), 13, 400, "onSurfaceVariant");
         total.setSingleLine(true); total.setIncludeFontPadding(false);
         total.setPadding(px(10), 0, 0, 0); chip.addView(total);
+        TextView check = text("✓", compact ? 16 : 20, 600, "primary");
+        check.setGravity(Gravity.CENTER); check.setIncludeFontPadding(false);
+        check.setVisibility(active ? VISIBLE : INVISIBLE);
+        check.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LayoutParams checkParams = new LayoutParams(px(20), LayoutParams.WRAP_CONTENT);
+        checkParams.leftMargin = px(6); chip.addView(check, checkParams);
         chip.setContentDescription(name + ", " + count + " tasks" + (active ? ", selected" : ""));
         chip.setSelected(active); chip.setFocusable(true);
         chip.setOnClickListener(v -> { selected = id; selection.accept(id); render(); });
-        LayoutParams params = new LayoutParams(LayoutParams.WRAP_CONTENT, px(60));
-        params.setMargins(px(6), 0, px(6), 0); chips.addView(chip, params);
+        LayoutParams params = new LayoutParams(LayoutParams.WRAP_CONTENT, px(compact ? 48 : 60));
+        // No outer inset: the first chip lines up with the toolbar and task cards.
+        params.leftMargin = chips.getChildCount() == 0 ? 0 : px(12);
+        chips.addView(chip, params);
     }
     private void renderRows() {
         if (adapter == null) return;
@@ -195,8 +289,12 @@ final class TaskBoard extends LinearLayout {
             summary.setText("Connect your Donetick account in Plugin Manager settings.");
         } else {
             List<TaskData.Task> tasks = data.filtered(selected);
-            summary.setText(tasks.size() + (tasks.size() == 1 ? " task" : " tasks") + " · Soonest due first · Updated "
-                + adapter.time.format(new Date(data.fetchedAt)));
+            summary.setText(tasks.size() + (tasks.size() == 1 ? " task" : " tasks")
+                + (compact ? " · Updated " : " · Soonest due first · Updated ")
+                + adapter.time.format(new Date(data.fetchedAt))
+                + (!compact && selected <= 0 ? " · Select a person to complete or skip tasks" : ""));
+            summary.setContentDescription(summary.getText()
+                + (compact && selected <= 0 ? " · Select a person to complete or skip tasks" : ""));
             if (tasks.isEmpty()) items.add("All clear!\nNo incomplete tasks" + (selected == -1 ? "." : " for this user."));
             String previous = "";
             for (TaskData.Task task : tasks) {
@@ -236,39 +334,62 @@ final class TaskBoard extends LinearLayout {
             }
             TaskRow row = recycled == null ? new TaskRow() : (TaskRow) recycled;
             TaskData.Task task = (TaskData.Task) item;
-            row.name.setText(task.name); row.owner.setText(data.ownerName(task.owner));
-            row.stripe.setBackground(background(task.owner > 0 ? tint(task.owner) : theme.color("outline"), 4, false));
+            row.name.setText(task.name);
+            int color = task.owner > 0 ? tint(task.owner) : theme.color("outline");
+            row.card.setBackground(background(blend(theme.color("surface"), color, theme.isDark() ? .18f : .16f), 22, false));
+            row.stripe.setBackground(background(color, 4, false));
             String due = "No due date";
             if (task.due != null) {
                 due = task.due >= today && task.due < tomorrow ? "Today"
                     : task.due >= tomorrow && task.due < dayAfter ? "Tomorrow" : date.format(new Date(task.due));
-                due += "\n" + time.format(new Date(task.due));
+                due += " · " + time.format(new Date(task.due));
             }
-            row.when.setText(due);
-            theme.styleText(row.when, 15, 500, task.due != null && task.due < now ? "error" : "onSurfaceVariant");
+            row.when.setText(data.ownerName(task.owner) + " · " + due);
+            row.complete.setOnClickListener(v -> confirm(task, false));
+            row.skip.setOnClickListener(v -> confirm(task, true));
+            for (TextView control : new TextView[]{row.complete, row.skip}) {
+                control.setEnabled(selected > 0 && !actionBusy);
+                control.setAlpha(control.isEnabled() ? 1f : .4f);
+                control.setContentDescription(control.getText() + " " + task.name);
+            }
+            theme.styleText(row.when, 14, 400, task.due != null && task.due < now ? "error" : "onSurfaceVariant");
             return row;
         }
     }
     private final class TaskRow extends FrameLayout {
-        final TextView name, owner, when;
+        final TextView name, when, complete, skip;
         final View stripe;
+        final LinearLayout card;
         TaskRow() {
             super(TaskBoard.this.getContext());
             setPadding(0, 0, 0, px(8));
-            LinearLayout row = line(HORIZONTAL); row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(px(18), px(16), px(18), px(16));
+            LinearLayout row = line(HORIZONTAL); card = row; row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(px(compact ? 12 : 16), px(12), px(compact ? 12 : 16), px(12));
             row.setBackground(background(theme.color("surfaceContainerHigh"), 14, false));
             stripe = new View(getContext());
-            LinearLayout.LayoutParams stripeParams = new LinearLayout.LayoutParams(px(4), px(42));
-            stripeParams.rightMargin = px(16); row.addView(stripe, stripeParams);
+            LinearLayout.LayoutParams stripeParams = new LinearLayout.LayoutParams(px(4), px(36));
+            stripeParams.rightMargin = px(12); row.addView(stripe, stripeParams);
             LinearLayout title = line(VERTICAL);
-            name = text("", 20, 500, "onSurface"); title.addView(name);
-            owner = text("", 13, 400, "onSurfaceVariant");
-            owner.setPadding(0, px(5), 0, 0); title.addView(owner);
+            name = text("", compact ? 18 : 20, 500, "onSurface");
+            name.setMaxLines(2); name.setEllipsize(TextUtils.TruncateAt.END); title.addView(name);
             row.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-            when = text("", 15, 500, "onSurfaceVariant");
-            when.setGravity(Gravity.END); when.setPadding(px(12), 0, 0, 0);
-            row.addView(when, new LinearLayout.LayoutParams(px(140), LinearLayout.LayoutParams.WRAP_CONTENT));
+            when = text("", 14, 400, "onSurfaceVariant");
+            when.setGravity(Gravity.START);
+            when.setPadding(0, px(4), 0, 0);
+            title.addView(when);
+            LinearLayout actions = line(HORIZONTAL); actions.setGravity(Gravity.CENTER_VERTICAL);
+            complete = button("Complete", true, () -> {});
+            actions.addView(complete, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, px(48)));
+            skip = button("Skip", () -> {});
+            LinearLayout.LayoutParams skipParams = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, px(48));
+            skipParams.leftMargin = px(8); actions.addView(skip, skipParams);
+            if (compact) {
+                actions.setPadding(0, px(8), 0, 0);
+                title.addView(actions);
+            } else {
+                LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+                actionParams.leftMargin = px(16); row.addView(actions, actionParams);
+            }
             addView(row, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
         }
     }

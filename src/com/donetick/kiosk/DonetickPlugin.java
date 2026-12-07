@@ -26,6 +26,8 @@ public final class DonetickPlugin implements KioskPlugin {
         final ExecutorService imageWorker = Executors.newSingleThreadExecutor();
         final AtomicBoolean imagesQueued = new AtomicBoolean();
         final AtomicBoolean queued = new AtomicBoolean();
+        final AtomicBoolean acting = new AtomicBoolean();
+        volatile boolean actionNeedsRefresh;
         void cancel() { worker.shutdownNow(); imageWorker.shutdownNow(); }
         final Map<String, Bitmap> photos = new ConcurrentHashMap<>();
         volatile TaskData data;
@@ -132,7 +134,7 @@ public final class DonetickPlugin implements KioskPlugin {
         long version = s.faceSwitch.promptVersion;
         int owner = s.faceSwitch.pendingOwner();
         String name = s.data == null ? "User " + owner : s.data.ownerName(owner);
-        board.switchPrompt(candidate, name, () -> {
+        board.switchPrompt(candidate, name, owner, () -> {
             if (session != s || host == null) return;
             s.faceSwitch.confirm(candidate, version, SystemClock.elapsedRealtime(), faceInteractive());
             syncFace(s);
@@ -152,12 +154,38 @@ public final class DonetickPlugin implements KioskPlugin {
             syncFace(s);
         }
     }
+    private void act(TaskData.Task task, int owner, boolean skip) {
+        Session s = session;
+        if (s == null || s.client == null || s.actionNeedsRefresh || owner <= 0 || selected != owner || s.data == null
+                || !s.data.tasks.contains(task) || !s.acting.compareAndSet(false, true)) return;
+        if (board != null) board.actionBusy(true);
+        try {
+            s.worker.execute(() -> {
+                try {
+                    if (session != s || host == null) return;
+                    s.actionNeedsRefresh = true;
+                    s.client.act(task.id, owner, skip);
+                    refresh(s);
+                    if (!s.status.isEmpty()) s.status = "Task " + (skip ? "skipped" : "completed")
+                        + ", but refresh failed. Refresh before acting again.";
+                } catch (Exception error) {
+                    // Never retry a write: a timeout may happen after the server committed it.
+                    s.status = "Unable to confirm task action. Refresh before trying again. "
+                        + (error instanceof java.io.IOException ? error.getMessage() : "Check the server connection.");
+                } finally {
+                    s.acting.set(false);
+                    publish(s);
+                }
+            });
+        } catch (RejectedExecutionException ignored) { s.acting.set(false); publish(s); }
+    }
     private void refresh(Session s) {
         if (session != s || host == null || !s.queued.compareAndSet(false, true)) return;
         try {
             TaskData fetched = s.client.fetch();
             if (session != s || host == null) return;
             s.data = fetched;
+            s.actionNeedsRefresh = false;
             s.status = "";
             publish(s); // Show chores before waiting for photos.
             if (s.imagesQueued.compareAndSet(false, true)) {
@@ -207,6 +235,7 @@ public final class DonetickPlugin implements KioskPlugin {
             }
             if (board != null) {
                 board.update(s.data, s.status, s.photos, selected);
+                board.actionBusy(s.acting.get() || s.actionNeedsRefresh);
                 updateFacePrompt(s);
             }
         });
@@ -253,11 +282,13 @@ public final class DonetickPlugin implements KioskPlugin {
             h.showOverlay("tasks", OverlaySpec.fullScreen().layer(OverlaySpec.LAYER_VIEWS), new OverlayFactory() {
                 @Override public View create(Context context, KsTheme theme) {
                     TaskBoard view = new TaskBoard(context, theme, selected,
-                        owner -> manualSelection(owner), () -> executeSafe("refresh"), () -> executeSafe("hide"));
+                        owner -> manualSelection(owner), () -> executeSafe("refresh"), () -> executeSafe("hide"),
+                        (task, owner, skip) -> act(task, owner, skip));
                     board = view;
                     Session s = session;
                     if (s != null) {
                         view.update(s.data, s.status, s.photos, selected);
+                        view.actionBusy(s.acting.get() || s.actionNeedsRefresh);
                         // Wait until attachment before offering a confirmation.
                         view.post(() -> { if (board == view) syncFace(s); });
                     }

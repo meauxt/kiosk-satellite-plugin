@@ -1,17 +1,18 @@
 # Donetick Tasks for Kiosk Satellite
 
-A read-only family task board for [Kiosk Satellite](https://github.com/jxlarrea/kiosk-satellite), backed by [Donetick](https://github.com/donetick/donetick).
+A family task board for [Kiosk Satellite](https://github.com/jxlarrea/kiosk-satellite), backed by [Donetick](https://github.com/donetick/donetick).
 
 ## Task board
 
-- Large, horizontally scrolling user chips with profile photos (initials as a fallback).
+- Horizontally scrolling user chips with profile photos (initials as a fallback).
+- Automatic compact layout below 600 scaled dp wide or 480 scaled dp tall: smaller chips, a short task/update summary, and stacked task details with side-by-side actions. Chips and status scroll with the agenda so only the toolbar stays fixed; larger displays keep the spacious layout.
 - Tap a user to show their tasks; **All** shows everyone. Unassigned tasks have their own filter when present.
 - Task names, current owners and local due dates/times.
 - Overdue first, then upcoming by due date; undated tasks last. Headings separate Overdue, Today, Upcoming and No due date.
 - Kiosk Satellite's native colors, light/dark theme and Rubik typeface, with calendar-inspired tinted chips and agenda rows.
 - Automatic refresh (60 seconds by default), manual refresh and cached-first startup. Last-known tasks appear while refreshing and during connection failures; a notice identifies stale data.
 - Members and chores load in parallel. The task list recycles visible rows, and photo updates do not rebuild tasks.
-- No task modifications or completion actions.
+- Complete or skip tasks as the selected user, including face-selected users, with confirmation. All and Unassigned cannot submit actions.
 
 ## Requirements
 
@@ -25,7 +26,7 @@ Only chores visible to the token's owner are returned. A token does not bypass D
 ## Install and configure
 
 1. Build locally (below), or obtain the ZIP from a published release.
-2. On the kiosk or in Remote Admin, open **Plugin Manager → Developer Tools → Install from ZIP** and choose `dist/donetick-0.1.2.zip`.
+2. On the kiosk or in Remote Admin, open **Plugin Manager → Developer Tools → Install from ZIP** and choose `dist/donetick-0.1.3.zip`.
 3. Review/trust the plugin and open its settings:
    - **Donetick URL:** defaults to `https://api.donetick.com`. For self-hosting, enter your server origin, optionally including a reverse-proxy prefix, e.g. `https://home.example/donetick`. Do not append `/eapi/v1`.
    - **Donetick API token:** create a token in Donetick and paste it into the secret setting. This is not your login password or a GitHub token.
@@ -52,27 +53,31 @@ The board is a native, full-screen overlay. Opening it dismisses the active scre
 
 1. Set up Kiosk Face Recognition through Ground Control with Vision Match. On Ground Control's People page, link each recognized person to their Home Assistant person (for example, `person.mohamad`).
 2. Enable the plugin's automatic-filter toggle.
-3. Add a **Recognized person to Donetick user** row: enter the `person.mohamad` entity ID and pick a Donetick user, shown as **Mo (id: 1)** using the circle member's display name (username as fallback). Choices load with tasks; use the picker's Refresh button to reload them. Existing numeric mappings keep working. The setting stores `userId`, not the circle-membership row's `id` or the display name. Invalid or duplicate person mappings are ignored. On older hosts without the picker, enter the numeric user ID manually.
+3. Add a **Recognized person to Donetick user** row: select a Home Assistant person from the person entity picker and pick a Donetick user, shown as **Mo (id: 1)** using the circle member's display name (username as fallback). Choices load with tasks; use the picker's Refresh button to reload them. Existing numeric mappings keep working. The setting stores `userId`, not the circle-membership row's `id` or the display name. Invalid or duplicate person mappings are ignored. On older hosts without the picker, enter the numeric user ID manually.
 4. Optionally adjust **Return to All after person leaves** (5–300 seconds, default 30).
 
 Kiosk's primary recognized person supplies the candidate when several people are in view. A candidate must remain primary for **3 seconds** before any action; rapid recognition changes restart that delay. The first stable mapped person is selected automatically, unless you have manually selected a filter.
 
-Once someone is selected, a different stable person never silently replaces them. A theme-matched bottom snackbar inside the task board asks **“Switch to Mo’s tasks?”** with **Yes**. Only tapping Yes switches; after **5 seconds**, it dismisses without changing the filter. This confirmation applies even more than 10 seconds after the previous switch. The SDK does not expose Kiosk's stock recognition snackbar, so this is a plugin-owned native prompt.
+Once someone is selected, a different stable person never silently replaces them. A theme-matched recognition card floats at the bottom left of the task board, showing the person's avatar and name, **“Switch tasks?”**, and a filled **Switch** button. Only tapping Switch changes the person; after **5 seconds**, it dismisses without changing the filter. This confirmation applies even more than 10 seconds after the previous switch. The SDK does not expose Kiosk's stock recognition toast, so this is a plugin-owned native prompt. It overlays the agenda without resizing it, and bottom scroll padding keeps the last task reachable.
 
-Repeated events do not extend or repeat a prompt. A person must stop being primary for at least 3 seconds and return before another prompt is allowed. Candidate changes, unknown/unmapped recognition, closing the board, or a manual filter tap dismiss the prompt; an expired/stale Yes cannot switch users. A closed board never opens itself or silently switches between users.
+Repeated events do not extend or repeat a prompt. A person must stop being primary for at least 3 seconds and return before another prompt is allowed. Candidate changes, unknown/unmapped recognition, closing the board, or a manual filter tap dismiss the prompt; an expired/stale Switch tap cannot switch users. A closed board never opens itself or silently switches between users.
 
-Unknown/unmapped people never select a user. If recognition clears, becomes unmapped, or is disabled, an automatic selection returns to All after the configured departure delay. Recognizing a mapped person during that delay cancels the reset. Kiosk itself may take a few seconds to clear recognition. Tapping a user, Unassigned or All overrides automatic selection and cancels any pending prompt; manual selections do not time out, and another recognized person still needs Yes to replace them.
+Unknown/unmapped people never select a user. If recognition clears, becomes unmapped, or is disabled, an automatic selection returns to All after the configured departure delay. Recognizing a mapped person during that delay cancels the reset. Kiosk itself may take a few seconds to clear recognition. Tapping a user, Unassigned or All overrides automatic selection and cancels any pending prompt; manual selections do not time out, and another recognized person still needs a Switch tap to replace them.
 
-Turning the toggle off restores ordinary manual filtering and resets to All. No recognition subscription is used while off. The manifest still declares `host.read` and `face.recognition` so Kiosk can show the permissions before installation; this requires a newer Kiosk version even if the feature is off. The plugin reads identity events only: it never starts the camera, receives face images, or stores biometric data. Recognized identities are not sent to Donetick. This is display personalization, not authentication; All and manual user filters remain accessible.
+Turning the toggle off restores ordinary manual filtering and resets to All. No recognition subscription is used while off. The manifest still declares `host.read` and `face.recognition` so Kiosk can show the permissions before installation; this requires a newer Kiosk version even if the feature is off. The plugin reads identity events only: it never starts the camera, receives face images, or stores biometric data. Face images and Home Assistant person IDs are not sent to Donetick. Task actions send the selected Donetick user ID. Face selection is personalization, not authentication; All and manual user filters remain accessible, so only enable this on a trusted shared kiosk.
 
 ## API and security
 
-The plugin performs read-only GETs against:
+The plugin reads members and tasks with GETs against:
 
 ```text
 /eapi/v1/circle/members
 /eapi/v1/chore
 ```
+
+Complete and Skip use `POST /api/v1/chores/{id}/do` and `POST /api/v1/chores/{id}/skip`, with `X-Impersonate-User-ID` set to the selected Donetick user ID. These routes accept API tokens and require a server version supporting multi-auth and impersonation. The token owner must have admin/manager impersonation rights in the same circle; server-side task permissions still apply. Grant write permissions too where scoped tokens are enforced. No fallback to the token owner is attempted.
+
+Task cards use soft person-tinted backgrounds inspired by Kiosk's calendar schedule. **Complete** is a filled pill button; **Skip** is an outlined pill, both with touch feedback and 48 dp minimum height. Select a person, tap **Complete** or **Skip**, and confirm the task and actor. A selection change while the dialog is open cancels submission. Actions are serialized and never automatically retried. Tasks refresh after success, so recurring chores may reappear at their next occurrence. An uncertain result or failed post-action refresh disables actions until a successful refresh; check the updated task before retrying.
 
 Authentication uses Donetick's **`secretkey`** header. API redirects are not followed, so configure the final server URL. HTTPS is strongly recommended; explicitly configured HTTP servers send the token unencrypted. TLS certificates are validated normally; private/self-signed certificates must be trusted by the device.
 
@@ -105,15 +110,18 @@ The JVM tests do not render Android views. Before publishing, install the ZIP on
 - Restart online/offline: cached tasks appear with their original update time before refresh completes. Changing server/token never displays another account's tasks or names.
 - Large task lists scroll smoothly; photo completion does not reset the task list's scroll position. Compare cold-start and cached-start load times on the device.
 - Mapping picker shows display names with IDs, preserves existing numeric mappings, and Refresh updates choices on the kiosk and in Remote Admin.
+- Complete and Skip with a manually selected and face-selected user: history records that user; recurring tasks advance and one-off tasks disappear. Confirm a selection change cancels an open action dialog.
+- All and Unassigned disable actions; double taps do not duplicate writes; denied impersonation and connection failures show an error and require refresh before retrying.
 - All, a single user and Unassigned; a user with no tasks; a circle with no chores.
 - Overdue, today, tomorrow and undated rows in the kiosk timezone.
 - Light/dark mode, Scale UI, narrow/landscape screens and long names.
+- Phone portrait (360–430 dp wide) and short landscape: compact chips and summary, readable task names/dates, reachable Complete/Skip controls, and chips/status scrolling offscreen with the agenda. Rotate/resize between compact and tablet layouts; confirm filters, notices and face-switch prompts still work. Check large system fonts and a 10-inch tablet for regressions.
 - Failed token, Plus/scopes denial, offline refresh and recovery.
 - Close, Back, show command, screensaver, disabling and changing settings during a fetch.
 - Show while the screensaver is active (including with the board already open underneath): screensaver dismisses and the board appears. Map Toggle to a gesture: first gesture opens a closed board and dismisses the screensaver; next gesture closes it. Back/Close followed by Toggle opens it again. Verify normal idle screensaver activation still works.
 - Face filtering off; first stable mapped recognition after 3 seconds; a passerby for less than 3 seconds; alternating primary people; another stable person both within and after 10 seconds of the previous switch.
-- Bottom prompt in light/dark themes and narrow screens: Yes switches, 5-second expiry does not, repeated recognition does not extend/repeat it, and a brief recognition flicker does not re-arm it. Verify a person leaving primary recognition for at least 3 seconds and returning can prompt again.
-- Candidate changes or departure during a prompt; stale/late Yes; manual user/All/Unassigned selection; departure reset and recovery; closing/reopening, disabling or changing settings while a dwell/prompt/reset is pending. Face-event delivery and Android timer/view integration require this device check.
+- Floating recognition card in light/dark themes and narrow screens: avatar/name render correctly, Switch changes users, 5-second expiry does not, repeated recognition does not extend/repeat it, and a brief recognition flicker does not re-arm it. Verify a person leaving primary recognition for at least 3 seconds and returning can prompt again.
+- Candidate changes or departure during a prompt; stale/late Switch taps; manual user/All/Unassigned selection; departure reset and recovery; closing/reopening, disabling or changing settings while a dwell/prompt/reset is pending. Face-event delivery and Android timer/view integration require this device check.
 
 ### Releases
 
