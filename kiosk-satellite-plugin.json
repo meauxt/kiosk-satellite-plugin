@@ -10,7 +10,7 @@
   "description": "A family task board with avatar filters and chores ordered by due date.",
   "author": "Donetick",
   "license": "Apache-2.0",
-  "capabilities": ["overlay", "host.read", "face.recognition"],
+  "capabilities": ["overlay", "host.read", "host.control", "face.recognition"],
   "settings": [
     {"key": "url", "title": "Donetick URL", "type": "string", "default": "https://api.donetick.com"},
     {"key": "token", "title": "Donetick API token", "type": "secret", "default": ""},
@@ -26,6 +26,7 @@
   "commands": [
     {"id": "show", "title": "Show Donetick tasks"},
     {"id": "hide", "title": "Hide Donetick tasks"},
+    {"id": "toggle", "title": "Toggle Donetick tasks"},
     {"id": "refresh", "title": "Refresh Donetick tasks"}
   ]
 }

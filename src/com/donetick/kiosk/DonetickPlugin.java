@@ -241,6 +241,12 @@ public final class DonetickPlugin implements KioskPlugin {
     private void show() {
         PluginHost h = host;
         if (h == null) return;
+        // Opening an overlay alone leaves it underneath an active screensaver.
+        try {
+            h.executeCommand("stopScreensaver", Collections.emptyMap(), (ok, data, error) -> {
+                if (!ok && host == h) h.log("Unable to dismiss screensaver: " + error);
+            });
+        } catch (RuntimeException ignored) { /* Still allow the board on older hosts. */ }
         if (visible) { publish(session); return; }
         visible = true;
         try {
@@ -270,7 +276,10 @@ public final class DonetickPlugin implements KioskPlugin {
     @Override public void execute(String command, Map<String, Object> arguments) {
         PluginHost h = host;
         if (h == null) return;
-        if ("show".equals(command)) show();
+        if ("toggle".equals(command)) {
+            execute(visible ? "hide" : "show", arguments);
+        }
+        else if ("show".equals(command)) show();
         else if ("hide".equals(command)) {
             visible = false;
             main.post(this::dismissFacePrompt);

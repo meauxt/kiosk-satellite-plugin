@@ -38,10 +38,13 @@ Commands can be added to the Kiosk Satellite drawer, gestures or Home Assistant 
 ```text
 ks://plugin/donetick/show
 ks://plugin/donetick/hide
+ks://plugin/donetick/toggle
 ks://plugin/donetick/refresh
 ```
 
-The board is a native, full-screen overlay. Close or Android Back dismisses it without disabling background refresh. It respects the host's screensaver/menu/lockdown layering. User selection lasts for the current plugin session and resets to All when configuration changes.
+Assign **Toggle Donetick tasks** to a gesture to open and close the board with the same gesture. Show always opens (or keeps open); Hide always closes.
+
+The board is a native, full-screen overlay. Opening it dismisses the active screensaver, wakes the display and resets the idle timer (requires the declared `host.control` permission; review/trust the added permission when updating). The screensaver can still return normally after inactivity. Close or Android Back dismisses the board without disabling background refresh. It respects the host's menu/lockdown layering. User selection lasts for the current plugin session and resets to All when configuration changes.
 
 ## Optional recognized-person filtering
 
@@ -107,6 +110,7 @@ The JVM tests do not render Android views. Before publishing, install the ZIP on
 - Light/dark mode, Scale UI, narrow/landscape screens and long names.
 - Failed token, Plus/scopes denial, offline refresh and recovery.
 - Close, Back, show command, screensaver, disabling and changing settings during a fetch.
+- Show while the screensaver is active (including with the board already open underneath): screensaver dismisses and the board appears. Map Toggle to a gesture: first gesture opens a closed board and dismisses the screensaver; next gesture closes it. Back/Close followed by Toggle opens it again. Verify normal idle screensaver activation still works.
 - Face filtering off; first stable mapped recognition after 3 seconds; a passerby for less than 3 seconds; alternating primary people; another stable person both within and after 10 seconds of the previous switch.
 - Bottom prompt in light/dark themes and narrow screens: Yes switches, 5-second expiry does not, repeated recognition does not extend/repeat it, and a brief recognition flicker does not re-arm it. Verify a person leaving primary recognition for at least 3 seconds and returning can prompt again.
 - Candidate changes or departure during a prompt; stale/late Yes; manual user/All/Unassigned selection; departure reset and recovery; closing/reopening, disabling or changing settings while a dwell/prompt/reset is pending. Face-event delivery and Android timer/view integration require this device check.

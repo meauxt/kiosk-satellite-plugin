@@ -149,9 +149,12 @@ final class TaskBoard extends LinearLayout {
         boolean active = selected == id;
         LinearLayout chip = line(HORIZONTAL); chip.setGravity(Gravity.CENTER_VERTICAL);
         int color = id == -1 ? theme.color("primary") : tint(id);
-        chip.setBackground(background(active ? blend(theme.color("surface"), color, theme.isDark() ? .36f : .28f)
-            : theme.color("surface"), 40, !active));
-        chip.setPadding(px(8), px(8), px(18), px(8));
+        // Like the host calendar, every person gets a softly filled pill, not an outline.
+        float fill = theme.isDark() ? (active ? .38f : .22f) : (active ? .30f : .17f);
+        GradientDrawable pill = background(blend(theme.color("surface"), color, fill), 32, false);
+        if (active) pill.setStroke(px(1), blend(theme.color("surface"), color, .55f));
+        chip.setBackground(pill);
+        chip.setPadding(px(8), px(8), px(22), px(8));
         Bitmap bitmap = photos.get(image);
         View avatar;
         if (bitmap != null) {
@@ -159,18 +162,23 @@ final class TaskBoard extends LinearLayout {
             picture.setScaleType(ImageView.ScaleType.CENTER_CROP); avatar = picture;
         } else {
             TextView initial = text(id == -1 ? "☷" : name.isEmpty() ? "?" : name.substring(0, name.offsetByCodePoints(0, 1)).toUpperCase(Locale.getDefault()), 20, 600, "onSurface");
-            initial.setGravity(Gravity.CENTER); avatar = initial;
+            initial.setGravity(Gravity.CENTER);
+            initial.setTextColor(Color.WHITE); avatar = initial;
         }
-        avatar.setBackground(background(blend(theme.color("surface"), color, .4f), 100, false));
+        avatar.setBackground(background(blend(Color.BLACK, color, .62f), 100, false));
         avatar.setClipToOutline(true);
         chip.addView(avatar, new LayoutParams(px(44), px(44)));
-        TextView label = text(name + "  " + count, 17, 500, active ? "onSurface" : "onSurfaceVariant");
-        label.setPadding(px(10), 0, 0, 0); chip.addView(label);
+        TextView label = text(name, 18, 500, "onSurface");
+        label.setSingleLine(true); label.setIncludeFontPadding(false);
+        label.setPadding(px(14), 0, 0, 0); chip.addView(label);
+        TextView total = text(String.valueOf(count), 13, 400, "onSurfaceVariant");
+        total.setSingleLine(true); total.setIncludeFontPadding(false);
+        total.setPadding(px(10), 0, 0, 0); chip.addView(total);
         chip.setContentDescription(name + ", " + count + " tasks" + (active ? ", selected" : ""));
         chip.setSelected(active); chip.setFocusable(true);
         chip.setOnClickListener(v -> { selected = id; selection.accept(id); render(); });
-        LayoutParams params = new LayoutParams(LayoutParams.WRAP_CONTENT, px(64));
-        params.setMargins(px(4), 0, px(4), 0); chips.addView(chip, params);
+        LayoutParams params = new LayoutParams(LayoutParams.WRAP_CONTENT, px(60));
+        params.setMargins(px(6), 0, px(6), 0); chips.addView(chip, params);
     }
     private void renderRows() {
         if (adapter == null) return;
