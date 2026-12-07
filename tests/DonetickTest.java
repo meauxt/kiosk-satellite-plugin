@@ -29,7 +29,7 @@ public final class DonetickTest {
     }
     private interface Throwing { void run() throws Exception; }
     public static void main(String[] args) throws Exception {
-        model(); dates(); network(); faceFocus(); cache();
+        model(); dates(); network(); faceFocus(); faceSwitch(); cache();
         System.out.println("Donetick: " + checks + " checks passed");
     }
     private static Map<String, Object> mapping(String person, String owner) {
@@ -65,6 +65,120 @@ public final class DonetickTest {
         check(new FaceFocus(settings).resetMillis == 5000, "Timeout minimum");
         settings.put("faceResetSeconds", 999);
         check(new FaceFocus(settings).resetMillis == 300000, "Timeout maximum");
+    }
+    private static FaceSwitch switchPolicy() {
+        Map<String, Object> settings = new HashMap<>();
+        settings.put("faceFocus", true);
+        settings.put("faceMappings", Arrays.asList(mapping("person.alex", "7"), mapping("person.sam", "8"), mapping("person.mo", "9")));
+        return new FaceSwitch(new FaceFocus(settings));
+    }
+    private static void faceSwitch() {
+        FaceSwitch policy = switchPolicy();
+        policy.observe("person.alex", 0, true);
+        check(policy.nextDeadline(true) == 3000, "Initial recognition schedules stability deadline");
+        policy.advance(2999, true);
+        check(policy.selected == -1, "Initial recognition does not select before three seconds");
+        policy.advance(3000, true);
+        check(policy.selected == 7 && policy.pending.isEmpty(), "Stable initial recognition selects automatically");
+        policy.observe("person.sam", 4000, true);
+        policy.advance(6999, true);
+        check(policy.selected == 7 && policy.pending.isEmpty(), "Passerby cannot replace active user immediately");
+        policy.advance(7000, true);
+        check(policy.selected == 7 && policy.pendingOwner() == 8, "Different stable user requires confirmation");
+        check(policy.nextDeadline(true) == 12000, "Confirmation expires after five seconds");
+        long firstPrompt = policy.promptVersion;
+        policy.observe("person.sam", 8000, true);
+        check(policy.nextDeadline(true) == 12000, "Repeated events do not extend prompt lifetime");
+        policy.advance(12000, true);
+        check(policy.pending.isEmpty() && policy.selected == 7, "Expiration dismisses without switching");
+        policy.confirm("person.sam", firstPrompt, 12001, true);
+        check(policy.selected == 7, "Late Yes is ignored");
+        policy.observe("person.sam", 20000, true);
+        check(policy.pending.isEmpty(), "Same person does not cause repeated prompts");
+        policy.observe("person.alex", 21000, true);
+        policy.observe("person.sam", 22000, true);
+        policy.advance(25000, true);
+        check(policy.pending.isEmpty(), "Brief primary-person flicker does not re-arm prompts");
+        policy.observe("person.alex", 26000, true);
+        policy.observe("person.sam", 30000, true);
+        policy.advance(33000, true);
+        check(policy.pendingOwner() == 8, "Leaving for three seconds and returning re-arms confirmation");
+        policy.confirm("person.sam", firstPrompt, 33001, true);
+        check(policy.selected == 7, "Stale Yes from an older prompt cannot accept a new prompt");
+        policy.confirm("person.sam", policy.promptVersion, 33002, true);
+        check(policy.selected == 8 && policy.pending.isEmpty(), "Explicit Yes switches to current candidate");
+        policy.observe("person.alex", 45000, true);
+        policy.advance(48000, true);
+        check(policy.pendingOwner() == 7 && policy.selected == 8, "Switch after ten seconds still requires confirmation");
+        long changedPrompt = policy.promptVersion;
+        policy.observe("person.mo", 48001, true);
+        check(policy.pending.isEmpty(), "Candidate change dismisses previous prompt immediately");
+        policy.confirm("person.alex", changedPrompt, 48002, true);
+        check(policy.selected == 8, "Yes cannot select someone who is no longer recognized");
+        policy.advance(51001, true);
+        check(policy.pendingOwner() == 9, "New candidate must pass its own stability delay");
+        policy.observe("unknown", 52000, true);
+        check(policy.pending.isEmpty() && policy.selected == 8, "Unknown face dismisses prompt without immediate selection reset");
+        policy.advance(81999, true);
+        check(policy.selected == 8, "Automatic selection survives departure grace period");
+        policy.advance(82000, true);
+        check(policy.selected == -1, "Automatic selection returns to All after departure delay");
+
+        policy = switchPolicy();
+        policy.observe("person.alex", 0, true);
+        policy.observe("person.sam", 1000, true);
+        policy.observe("person.alex", 2000, true);
+        policy.advance(4999, true);
+        check(policy.selected == -1, "Recognition flicker restarts initial dwell");
+        policy.advance(5000, true);
+        check(policy.selected == 7, "Only the stable candidate wins initial selection");
+        policy.manual(0);
+        policy.advance(6000, true);
+        check(policy.selected == 0 && policy.pending.isEmpty(), "Manual Unassigned selection cancels automatic override");
+        policy.observe("person.sam", 7000, true);
+        policy.advance(10000, true);
+        check(policy.pendingOwner() == 8 && policy.selected == 0, "Manual selection can only be replaced with confirmation");
+        policy.manual(-1);
+        check(policy.pending.isEmpty(), "Manual tap dismisses pending prompt");
+        policy.advance(12000, true);
+        check(policy.selected == -1 && policy.pending.isEmpty(), "Manual All is not treated as initial automatic selection");
+        policy.observe("person.mo", 13000, true);
+        policy.advance(16000, true);
+        check(policy.pendingOwner() == 9 && policy.selected == -1, "Another person needs confirmation after manual All");
+        policy.observe("", 17000, true);
+        policy.advance(100000, true);
+        check(policy.selected == -1 && policy.nextDeadline(true) == Long.MAX_VALUE, "Manual selection has no automatic reset timer");
+
+        policy = switchPolicy();
+        policy.observe("person.alex", 0, false);
+        policy.advance(3000, false);
+        check(policy.selected == 7, "Initial background recognition still prepares selection without opening board");
+        policy.observe("person.sam", 4000, false);
+        policy.advance(7000, false);
+        check(policy.pending.isEmpty() && policy.selected == 7 && policy.nextDeadline(false) == Long.MAX_VALUE,
+            "Hidden board neither prompts nor silently switches between users");
+        policy.advance(8000, true);
+        check(policy.pendingOwner() == 8, "Visible board can offer confirmation for stable candidate");
+        long hiddenPrompt = policy.promptVersion;
+        policy.advance(8001, false);
+        policy.confirm("person.sam", hiddenPrompt, 8002, false);
+        check(policy.pending.isEmpty() && policy.selected == 7, "Closing board cancels confirmation and rejects stale Yes");
+        policy.advance(9000, true);
+        check(policy.pending.isEmpty(), "Reopening board does not repeat a dismissed prompt");
+        policy.observe("", 10000, true);
+        policy.observe("person.alex", 11000, true);
+        policy.advance(50000, true);
+        check(policy.selected == 7, "Recognition recovery cancels pending departure reset");
+        policy.observe("person.sam", 51000, true);
+        policy.advance(54000, true);
+        policy.dismiss();
+        policy.advance(55000, true);
+        check(policy.pending.isEmpty() && policy.selected == 7, "Explicit dismissal never switches or immediately re-prompts");
+
+        FaceSwitch disabled = new FaceSwitch(new FaceFocus(Collections.emptyMap()));
+        disabled.observe("person.alex", 0, true);
+        disabled.advance(100000, true);
+        check(disabled.selected == -1 && disabled.pending.isEmpty(), "Feature disabled has no recognition behavior");
     }
     private static void model() throws Exception {
         String members = "[{\"id\":99,\"userId\":7,\"displayName\":\"Alex\",\"image\":\"/photo.png\"},"

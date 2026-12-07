@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.View;
 import android.content.Context;
 import java.util.*;
@@ -33,9 +34,9 @@ public final class DonetickPlugin implements KioskPlugin {
         TaskCache cache;
         TaskData listedChoices; // main thread only
         FaceFocus focus;
-        String facePerson = ""; // main thread only
-        boolean faceSelected, faceEventSeen;
-        Runnable resetFace;
+        FaceSwitch faceSwitch; // main thread only
+        boolean faceEventSeen;
+        Runnable faceTimer;
     }
     @Override public void start(PluginHost host, Map<String, Object> settings) {
         this.host = host;
@@ -46,11 +47,12 @@ public final class DonetickPlugin implements KioskPlugin {
         Session old = session;
         Session next = new Session();
         next.focus = new FaceFocus(settings);
+        next.faceSwitch = new FaceSwitch(next.focus);
         session = next;
         selected = -1;
         if (old != null) {
             old.cancel();
-            main.post(() -> cancelFaceReset(old));
+            main.post(() -> cancelFaceTimer(old));
         }
         configureFaceFocus(next);
         try {
@@ -98,39 +100,56 @@ public final class DonetickPlugin implements KioskPlugin {
             });
         } catch (RuntimeException ignored) { /* Manual filtering still works if host access is unavailable. */ }
     }
-    private void cancelFaceReset(Session s) {
-        if (s.resetFace != null) main.removeCallbacks(s.resetFace);
-        s.resetFace = null;
+    private void cancelFaceTimer(Session s) {
+        if (s.faceTimer != null) main.removeCallbacks(s.faceTimer);
+        s.faceTimer = null;
     }
+    private boolean faceInteractive() { return visible && board != null && board.isShown(); }
     private void applyFace(Session s, Map<String, Object> state) {
         if (session != s || host == null || !s.focus.enabled) return;
-        String person = s.focus.person(state);
-        Integer owner = s.focus.owners.get(person);
-        if (owner != null) {
-            cancelFaceReset(s);
-            if (!person.equals(s.facePerson)) {
-                selected = owner;
-                s.faceSelected = true;
-                publish(s);
-            }
-        } else if (s.faceSelected && s.resetFace == null) {
-            s.resetFace = () -> {
-                s.resetFace = null;
-                if (session != s || host == null || !s.faceSelected) return;
-                s.faceSelected = false;
-                selected = -1;
-                publish(s);
-            };
-            main.postDelayed(s.resetFace, s.focus.resetMillis);
+        s.faceSwitch.observe(s.focus.person(state), SystemClock.elapsedRealtime(), faceInteractive());
+        syncFace(s);
+    }
+    private void syncFace(Session s) {
+        if (session != s || host == null) return;
+        long now = SystemClock.elapsedRealtime();
+        s.faceSwitch.advance(now, faceInteractive());
+        if (selected != s.faceSwitch.selected) {
+            selected = s.faceSwitch.selected;
+            publish(s);
         }
-        s.facePerson = person;
+        updateFacePrompt(s);
+        cancelFaceTimer(s);
+        long deadline = s.faceSwitch.nextDeadline(faceInteractive());
+        if (deadline != Long.MAX_VALUE) {
+            s.faceTimer = () -> syncFace(s);
+            main.postDelayed(s.faceTimer, Math.max(1, deadline - now));
+        }
+    }
+    private void updateFacePrompt(Session s) {
+        if (board == null) return;
+        String candidate = s.faceSwitch.pending;
+        long version = s.faceSwitch.promptVersion;
+        int owner = s.faceSwitch.pendingOwner();
+        String name = s.data == null ? "User " + owner : s.data.ownerName(owner);
+        board.switchPrompt(candidate, name, () -> {
+            if (session != s || host == null) return;
+            s.faceSwitch.confirm(candidate, version, SystemClock.elapsedRealtime(), faceInteractive());
+            syncFace(s);
+        });
+    }
+    private void dismissFacePrompt() {
+        Session s = session;
+        if (s == null) return;
+        s.faceSwitch.dismiss();
+        syncFace(s);
     }
     private void manualSelection(int owner) {
         selected = owner;
         Session s = session;
         if (s != null) {
-            cancelFaceReset(s);
-            s.faceSelected = false;
+            s.faceSwitch.manual(owner);
+            syncFace(s);
         }
     }
     private void refresh(Session s) {
@@ -186,7 +205,10 @@ public final class DonetickPlugin implements KioskPlugin {
                 setOwnerChoices(s.data);
                 s.listedChoices = s.data;
             }
-            if (board != null) board.update(s.data, s.status, s.photos, selected);
+            if (board != null) {
+                board.update(s.data, s.status, s.photos, selected);
+                updateFacePrompt(s);
+            }
         });
     }
     private void setOwnerChoices(TaskData data) {
@@ -228,11 +250,17 @@ public final class DonetickPlugin implements KioskPlugin {
                         owner -> manualSelection(owner), () -> executeSafe("refresh"), () -> executeSafe("hide"));
                     board = view;
                     Session s = session;
-                    if (s != null) view.update(s.data, s.status, s.photos, selected);
+                    if (s != null) {
+                        view.update(s.data, s.status, s.photos, selected);
+                        // Wait until attachment before offering a confirmation.
+                        view.post(() -> { if (board == view) syncFace(s); });
+                    }
                     return view;
                 }
                 @Override public void onThemeChanged(View view, KsTheme theme) { ((TaskBoard) view).restyle(theme); }
-                @Override public void onDestroy(View view) { if (board == view) board = null; }
+                @Override public void onDestroy(View view) {
+                    if (board == view) { board = null; dismissFacePrompt(); }
+                }
             });
         } catch (IllegalStateException ignored) { visible = false; }
     }
@@ -243,7 +271,11 @@ public final class DonetickPlugin implements KioskPlugin {
         PluginHost h = host;
         if (h == null) return;
         if ("show".equals(command)) show();
-        else if ("hide".equals(command)) { visible = false; h.hideOverlay("tasks"); }
+        else if ("hide".equals(command)) {
+            visible = false;
+            main.post(this::dismissFacePrompt);
+            h.hideOverlay("tasks");
+        }
         else if ("refresh".equals(command)) {
             Session s = session;
             if (s != null && s.client != null && !s.queued.get()) {
@@ -253,7 +285,10 @@ public final class DonetickPlugin implements KioskPlugin {
     }
     @Override public void onEvent(String event, Map<String, Object> payload) {
         if ("settings.choices".equals(event) && "faceMappings.owner".equals(payload.get("key"))) refreshChoices(payload);
-        if ("overlay.closed".equals(event) && "tasks".equals(payload.get("key"))) visible = false;
+        if ("overlay.closed".equals(event) && "tasks".equals(payload.get("key"))) {
+            visible = false;
+            main.post(this::dismissFacePrompt);
+        }
         if ("ks.face.recognition".equals(event)) {
             Session s = session;
             if (s == null || !s.focus.enabled) return;

@@ -3,7 +3,7 @@
   "apiVersion": 1,
   "id": "donetick",
   "name": "Donetick Tasks",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "minAndroidSdk": 24,
   "minAppVersion": "2026.12.2",
   "entryClass": "com.donetick.kiosk.DonetickPlugin",
@@ -16,7 +16,7 @@
     {"key": "token", "title": "Donetick API token", "type": "secret", "default": ""},
     {"key": "refreshSeconds", "title": "Refresh interval", "type": "number", "default": 60, "min": 30, "max": 3600, "step": 1, "unit": "s"},
     {"key": "showOnStart", "title": "Open task board when enabled", "type": "boolean", "default": true},
-    {"key": "faceFocus", "title": "Automatically filter by recognized person", "type": "boolean", "default": false, "description": "Optional. Uses Kiosk Face Recognition; never starts the camera or opens the board."},
+    {"key": "faceFocus", "title": "Automatically filter by recognized person", "type": "boolean", "default": false, "description": "Optional. Selects the first person after 3 seconds of stable recognition. Switching to another person requires Yes on a 5-second prompt. Never starts the camera or opens the board."},
     {"key": "faceResetSeconds", "title": "Return to All after person leaves", "type": "number", "default": 30, "min": 5, "max": 300, "step": 1, "unit": "s", "visibleWhen": {"key": "faceFocus", "equals": true}},
     {"key": "faceMappings", "title": "Recognized person to Donetick user", "type": "list", "default": [], "maxItems": 32, "row": {"title": "person", "subtitle": "owner"}, "visibleWhen": {"key": "faceFocus", "equals": true}, "fields": [
       {"key": "person", "title": "Kiosk recognized person (e.g. person.mohamad)", "type": "string", "required": true},

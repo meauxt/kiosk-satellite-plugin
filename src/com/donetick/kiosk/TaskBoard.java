@@ -25,7 +25,10 @@ final class TaskBoard extends LinearLayout {
     private LinearLayout chips;
     private ListView taskList;
     private TaskAdapter adapter;
-    private TextView notice, summary;
+    private TextView notice, summary, switchMessage;
+    private LinearLayout switchBar;
+    private String promptPerson = "", promptName = "";
+    private Runnable promptYes;
     private final Runnable clock = new Runnable() {
         @Override public void run() { renderRows(); postDelayed(this, 60000); }
     };
@@ -38,6 +41,16 @@ final class TaskBoard extends LinearLayout {
     @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); postDelayed(clock, 60000); }
     @Override protected void onDetachedFromWindow() { removeCallbacks(clock); super.onDetachedFromWindow(); }
     void restyle(KsTheme theme) { this.theme = theme; build(); render(); }
+    void switchPrompt(String person, String name, Runnable yes) {
+        promptYes = yes;
+        if (promptPerson.equals(person) && promptName.equals(name)) return;
+        promptPerson = person; promptName = name;
+        renderPrompt();
+    }
+    private void renderPrompt() {
+        switchBar.setVisibility(promptPerson.isEmpty() ? GONE : VISIBLE);
+        switchMessage.setText(promptPerson.isEmpty() ? "" : "Switch to " + promptName + "’s tasks?");
+    }
     void updatePhotos(Map<String, Bitmap> photos) {
         this.photos = photos;
         renderChips(); // Photo downloads never invalidate the task list.
@@ -94,6 +107,18 @@ final class TaskBoard extends LinearLayout {
         taskList.setCacheColorHint(Color.TRANSPARENT);
         adapter = new TaskAdapter(); taskList.setAdapter(adapter);
         addView(taskList, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
+        // The SDK has no stock snackbar API; use the host theme for an in-board bottom snackbar.
+        switchBar = line(HORIZONTAL); switchBar.setGravity(Gravity.CENTER_VERTICAL);
+        switchBar.setPadding(px(16), px(8), px(8), px(8));
+        switchBar.setBackground(background(theme.color("surfaceContainerHigh"), 14, true));
+        switchBar.setElevation(px(6));
+        switchMessage = text("", 16, 500, "onSurface");
+        switchMessage.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        switchBar.addView(switchMessage, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        switchBar.addView(button("Yes", () -> { if (promptYes != null) promptYes.run(); }));
+        LayoutParams promptParams = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        promptParams.topMargin = px(8); addView(switchBar, promptParams);
+        renderPrompt();
     }
     private void renderChips() {
         chips.removeAllViews();

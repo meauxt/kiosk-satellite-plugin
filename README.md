@@ -52,7 +52,13 @@ The board is a native, full-screen overlay. Close or Android Back dismisses it w
 3. Add a **Recognized person to Donetick user** row: enter the `person.mohamad` entity ID and pick a Donetick user, shown as **Mo (id: 1)** using the circle member's display name (username as fallback). Choices load with tasks; use the picker's Refresh button to reload them. Existing numeric mappings keep working. The setting stores `userId`, not the circle-membership row's `id` or the display name. Invalid or duplicate person mappings are ignored. On older hosts without the picker, enter the numeric user ID manually.
 4. Optionally adjust **Return to All after person leaves** (5–300 seconds, default 30).
 
-Kiosk's primary recognized person controls the filter when several people are in view. Unknown/unmapped people never select a user. After a recognized person disappears, becomes unmapped, or recognition is disabled, an automatic selection returns to All after the delay. Kiosk itself may take a few seconds to clear recognition. Tapping a user or All overrides automatic selection until the recognized person changes; manual selections do not time out.
+Kiosk's primary recognized person supplies the candidate when several people are in view. A candidate must remain primary for **3 seconds** before any action; rapid recognition changes restart that delay. The first stable mapped person is selected automatically, unless you have manually selected a filter.
+
+Once someone is selected, a different stable person never silently replaces them. A theme-matched bottom snackbar inside the task board asks **“Switch to Mo’s tasks?”** with **Yes**. Only tapping Yes switches; after **5 seconds**, it dismisses without changing the filter. This confirmation applies even more than 10 seconds after the previous switch. The SDK does not expose Kiosk's stock recognition snackbar, so this is a plugin-owned native prompt.
+
+Repeated events do not extend or repeat a prompt. A person must stop being primary for at least 3 seconds and return before another prompt is allowed. Candidate changes, unknown/unmapped recognition, closing the board, or a manual filter tap dismiss the prompt; an expired/stale Yes cannot switch users. A closed board never opens itself or silently switches between users.
+
+Unknown/unmapped people never select a user. If recognition clears, becomes unmapped, or is disabled, an automatic selection returns to All after the configured departure delay. Recognizing a mapped person during that delay cancels the reset. Kiosk itself may take a few seconds to clear recognition. Tapping a user, Unassigned or All overrides automatic selection and cancels any pending prompt; manual selections do not time out, and another recognized person still needs Yes to replace them.
 
 Turning the toggle off restores ordinary manual filtering and resets to All. No recognition subscription is used while off. The manifest still declares `host.read` and `face.recognition` so Kiosk can show the permissions before installation; this requires a newer Kiosk version even if the feature is off. The plugin reads identity events only: it never starts the camera, receives face images, or stores biometric data. Recognized identities are not sent to Donetick. This is display personalization, not authentication; All and manual user filters remain accessible.
 
@@ -101,7 +107,9 @@ The JVM tests do not render Android views. Before publishing, install the ZIP on
 - Light/dark mode, Scale UI, narrow/landscape screens and long names.
 - Failed token, Plus/scopes denial, offline refresh and recovery.
 - Close, Back, show command, screensaver, disabling and changing settings during a fetch.
-- Face filtering off; mapped/unmapped person; primary person switching; departure timeout; manual override; configuration changes during a pending timeout. Face-event delivery and Android timer/view integration require this device check.
+- Face filtering off; first stable mapped recognition after 3 seconds; a passerby for less than 3 seconds; alternating primary people; another stable person both within and after 10 seconds of the previous switch.
+- Bottom prompt in light/dark themes and narrow screens: Yes switches, 5-second expiry does not, repeated recognition does not extend/repeat it, and a brief recognition flicker does not re-arm it. Verify a person leaving primary recognition for at least 3 seconds and returning can prompt again.
+- Candidate changes or departure during a prompt; stale/late Yes; manual user/All/Unassigned selection; departure reset and recovery; closing/reopening, disabling or changing settings while a dwell/prompt/reset is pending. Face-event delivery and Android timer/view integration require this device check.
 
 ### Releases
 
