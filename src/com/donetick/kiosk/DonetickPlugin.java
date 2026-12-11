@@ -33,7 +33,7 @@ public final class DonetickPlugin implements KioskPlugin {
         void cancel() { worker.shutdownNow(); imageWorker.shutdownNow(); }
         final Map<String, Bitmap> photos = new ConcurrentHashMap<>();
         volatile TaskData data;
-        volatile String status = "Loading tasks…";
+        volatile String status = Format.LOADING;
         DonetickClient client;
         TaskCache cache;
         TaskData listedChoices; // main thread only
@@ -74,7 +74,7 @@ public final class DonetickPlugin implements KioskPlugin {
                 TaskData cached = next.cache.load(); // Also discard another account's cache for invalid settings.
                 if (cached != null && next.client != null && session == next) {
                     next.data = cached;
-                    next.status = "Refreshing tasks…";
+                    next.status = Format.REFRESHING;
                     publish(next);
                 }
             } catch (Exception | LinkageError ignored) { /* Older hosts may lack private storage. */ }
@@ -136,10 +136,14 @@ public final class DonetickPlugin implements KioskPlugin {
         long version = s.faceSwitch.promptVersion;
         int owner = s.faceSwitch.pendingOwner();
         String name = s.data == null ? "User " + owner : s.data.ownerName(owner);
-        board.switchPrompt(candidate, name, owner, () -> {
+        board.switchPrompt(candidate, name, owner, s.faceSwitch.promptRemaining(SystemClock.elapsedRealtime()), () -> {
             if (session != s || host == null) return;
             s.faceSwitch.confirm(candidate, version, SystemClock.elapsedRealtime(), faceInteractive());
             syncFace(s);
+        }, () -> {
+            // Declining by hand is the same as letting the window run out: the filter stays put.
+            if (session != s || host == null) return;
+            dismissFacePrompt();
         });
     }
     private void dismissFacePrompt() {
@@ -190,6 +194,7 @@ public final class DonetickPlugin implements KioskPlugin {
     }
     private void refresh(Session s) {
         if (session != s || host == null || !s.queued.compareAndSet(false, true)) return;
+        publish(s); // Answer the tap: the board shows the fetch turning before any data lands.
         try {
             TaskData fetched = s.client.fetch();
             if (session != s || host == null) return;
@@ -206,8 +211,7 @@ public final class DonetickPlugin implements KioskPlugin {
             if (error instanceof java.io.IOException && error.getMessage() != null
                     && error.getMessage().startsWith("Donetick")) s.status = error.getMessage();
             else s.status = "Unable to load Donetick. Check the connection, server URL and API response.";
-            publish(s);
-        } finally { s.queued.set(false); }
+        } finally { s.queued.set(false); publish(s); }
     }
     private void loadPhotos(Session s) {
         try {
@@ -243,7 +247,7 @@ public final class DonetickPlugin implements KioskPlugin {
                 s.listedChoices = s.data;
             }
             if (board != null) {
-                board.update(s.data, s.status, s.photos, selected);
+                board.update(s.data, s.status, s.photos, selected, s.faceSwitch.isAutomatic(), s.queued.get());
                 board.actionBusy(s.acting.get() || s.actionNeedsRefresh,
                     s.acting.get() ? s.activeTask : -1, s.activeSkip);
                 updateFacePrompt(s);
@@ -289,7 +293,9 @@ public final class DonetickPlugin implements KioskPlugin {
         if (visible) { publish(session); return; }
         visible = true;
         try {
-            h.showOverlay("tasks", OverlaySpec.fullScreen().layer(OverlaySpec.LAYER_VIEWS), new OverlayFactory() {
+            OverlaySpec spec = OverlaySpec.fullScreen().layer(OverlaySpec.LAYER_VIEWS)
+                .enter(OverlaySpec.FADE).exit(OverlaySpec.FADE).transitionDuration(220);
+            h.showOverlay("tasks", spec, new OverlayFactory() {
                 @Override public View create(Context context, KsTheme theme) {
                     TaskBoard view = new TaskBoard(context, theme, selected,
                         owner -> manualSelection(owner), () -> executeSafe("refresh"), () -> executeSafe("hide"),
@@ -297,7 +303,7 @@ public final class DonetickPlugin implements KioskPlugin {
                     board = view;
                     Session s = session;
                     if (s != null) {
-                        view.update(s.data, s.status, s.photos, selected);
+                        view.update(s.data, s.status, s.photos, selected, s.faceSwitch.isAutomatic(), s.queued.get());
                         view.actionBusy(s.acting.get() || s.actionNeedsRefresh,
                             s.acting.get() ? s.activeTask : -1, s.activeSkip);
                         // Wait until attachment before offering a confirmation.

@@ -29,7 +29,7 @@ public final class DonetickTest {
     }
     private interface Throwing { void run() throws Exception; }
     public static void main(String[] args) throws Exception {
-        model(); dates(); agendaGroups(); network(); faceFocus(); faceSwitch(); cache();
+        model(); dates(); agendaGroups(); network(); faceFocus(); faceSwitch(); cache(); wording();
         System.out.println("Donetick: " + checks + " checks passed");
     }
     private static void agendaGroups() {
@@ -106,12 +106,17 @@ public final class DonetickTest {
         check(policy.selected == -1, "Initial recognition does not select before three seconds");
         policy.advance(3000, true);
         check(policy.selected == 7 && policy.pending.isEmpty(), "Stable initial recognition selects automatically");
+        check(policy.isAutomatic(), "Recognized selection is marked automatic for the board's badge");
+        check(policy.promptRemaining(3000) == 0, "No countdown without a prompt");
         policy.observe("person.sam", 4000, true);
         policy.advance(6999, true);
         check(policy.selected == 7 && policy.pending.isEmpty(), "Passerby cannot replace active user immediately");
         policy.advance(7000, true);
         check(policy.selected == 7 && policy.pendingOwner() == 8, "Different stable user requires confirmation");
         check(policy.nextDeadline(true) == 12000, "Confirmation expires after five seconds");
+        check(policy.promptRemaining(7000) == 5000, "Countdown starts at the full window");
+        check(policy.promptRemaining(9500) == 2500, "Countdown runs down with the window");
+        check(policy.promptRemaining(13000) == 0, "Countdown never goes negative");
         long firstPrompt = policy.promptVersion;
         policy.observe("person.sam", 8000, true);
         check(policy.nextDeadline(true) == 12000, "Repeated events do not extend prompt lifetime");
@@ -161,6 +166,7 @@ public final class DonetickTest {
         policy.manual(0);
         policy.advance(6000, true);
         check(policy.selected == 0 && policy.pending.isEmpty(), "Manual Unassigned selection cancels automatic override");
+        check(!policy.isAutomatic(), "A tapped filter is not badged as recognized");
         policy.observe("person.sam", 7000, true);
         policy.advance(10000, true);
         check(policy.pendingOwner() == 8 && policy.selected == 0, "Manual selection can only be replaced with confirmation");
@@ -205,6 +211,50 @@ public final class DonetickTest {
         disabled.observe("person.alex", 0, true);
         disabled.advance(100000, true);
         check(disabled.selected == -1 && disabled.pending.isEmpty(), "Feature disabled has no recognition behavior");
+    }
+    private static void wording() {
+        long hour = 3600000L, day = 24 * hour, now = 1700000000000L;
+        check(Format.isProgress(""), "A cleared status is not an error");
+        check(Format.isProgress(Format.LOADING) && Format.isProgress(Format.REFRESHING), "Loading states are progress");
+        check(!Format.isProgress("Add your Donetick API token in plugin settings."), "Setup is something to fix");
+        check(!Format.isProgress("Unable to load Donetick."), "A failed fetch is something to fix");
+        check(!Format.isProgress("Unable to confirm task action. Refresh before trying again."), "A failed action offers Retry");
+
+        check(Format.possessive("Mo").equals("Mo\u2019s"), "Possessive");
+        check(Format.possessive("Chris").equals("Chris\u2019"), "No doubled s");
+        check(Format.possessive("Lucas").equals("Lucas\u2019"), "Lowercase s");
+        check(Format.possessive("").isEmpty(), "Empty name has no possessive");
+
+        check(Format.filterTitle(-1, "").equals("Everyone\u2019s tasks"), "Everyone filter title");
+        check(Format.filterTitle(0, "Unassigned").equals("Unassigned tasks"), "Unassigned filter title");
+        check(Format.filterTitle(7, "Mo").equals("Mo\u2019s tasks"), "Person filter title");
+
+        check(Format.counts(1, 0).equals("1 task"), "Singular task");
+        check(Format.counts(12, 0).equals("12 tasks"), "Plural tasks");
+        check(Format.counts(12, 3).equals("12 tasks \u00b7 3 overdue"), "Overdue count surfaced");
+        check(Format.counts(0, 0).equals("0 tasks"), "Empty count");
+
+        check(Format.lateFor(null, now).isEmpty(), "Undated is never late");
+        check(Format.lateFor(now + 1, now).isEmpty(), "Future is never late");
+        check(Format.lateFor(now - 30000, now).equals("Just now"), "Under a minute");
+        check(Format.lateFor(now - 5 * 60000, now).equals("5 min late"), "Minutes");
+        check(Format.lateFor(now - hour, now).equals("1 hour late"), "Singular hour");
+        check(Format.lateFor(now - 5 * hour, now).equals("5 hours late"), "Plural hours");
+        check(Format.lateFor(now - day, now).equals("1 day late"), "Singular day");
+        check(Format.lateFor(now - 3 * day, now).equals("3 days late"), "Plural days");
+        check(Format.lateFor(now - 7 * day, now).equals("1 week late"), "Singular week");
+        check(Format.lateFor(now - 30 * day, now).equals("4 weeks late"), "Plural weeks");
+
+        check(Format.emptyTitle(-1).equals("All clear"), "Empty title for everyone");
+        check(Format.emptyTitle(7).equals("Nothing to do"), "Empty title for a person");
+        check(Format.emptyDetail(7, "Mo").equals("Mo\u2019s list is empty."), "Empty detail names the person");
+        check(Format.emptyDetail(0, "").equals("Every task has an owner."), "Empty detail for unassigned");
+
+        check(Format.chipDescription("Mo", 1, true).equals("Mo, 1 task, showing"), "Active chip is announced");
+        check(Format.chipDescription("Mo", 4, false).equals("Mo, 4 tasks"), "Inactive chip description");
+        check(Format.initial("mo").equals("M"), "Initial is uppercase");
+        check(Format.initial("\ud83d\ude00x").equals("\ud83d\ude00"), "Initial keeps a surrogate pair");
+        check(Format.initial("").equals("?"), "Initial fallback");
     }
     private static void model() throws Exception {
         String members = "[{\"id\":99,\"userId\":7,\"displayName\":\"Alex\",\"image\":\"/photo.png\"},"

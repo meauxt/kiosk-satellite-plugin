@@ -77,6 +77,10 @@ final class FaceSwitch {
 
     void dismiss() { clearPrompt(); }
     int pendingOwner() { return focus.owners.getOrDefault(pending, -1); }
+    /** Whether the current selection came from recognition rather than a tap, for the board's badge. */
+    boolean isAutomatic() { return automatic; }
+    /** Milliseconds left on the confirmation window, for the board's countdown. 0 when nothing is pending. */
+    long promptRemaining(long now) { return pending.isEmpty() ? 0 : Math.max(0, pendingUntil - now); }
 
     long nextDeadline(boolean interactive) {
         long deadline = resetAt >= 0 ? resetAt : Long.MAX_VALUE;

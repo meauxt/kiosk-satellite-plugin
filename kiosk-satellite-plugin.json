@@ -3,7 +3,7 @@
   "apiVersion": 1,
   "id": "donetick",
   "name": "Donetick Tasks",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "minAndroidSdk": 24,
   "minAppVersion": "2026.12.2",
   "entryClass": "com.donetick.kiosk.DonetickPlugin",
@@ -17,7 +17,7 @@
     {"key": "refreshSeconds", "title": "Refresh interval", "type": "number", "default": 60, "min": 30, "max": 3600, "step": 1, "unit": "s"},
     {"key": "showOnStart", "title": "Open task board when enabled", "type": "boolean", "default": true},
     {"key": "faceFocus", "title": "Automatically filter by recognized person", "type": "boolean", "default": false, "description": "Optional. Selects the first person after 3 seconds of stable recognition. Switching to another person requires Yes on a 5-second prompt. Never starts the camera or opens the board."},
-    {"key": "faceResetSeconds", "title": "Return to All after person leaves", "type": "number", "default": 30, "min": 5, "max": 300, "step": 1, "unit": "s", "visibleWhen": {"key": "faceFocus", "equals": true}},
+    {"key": "faceResetSeconds", "title": "Return to Everyone after person leaves", "type": "number", "default": 30, "min": 5, "max": 300, "step": 1, "unit": "s", "visibleWhen": {"key": "faceFocus", "equals": true}},
     {"key": "faceMappings", "title": "Recognized person to Donetick user", "type": "list", "default": [], "maxItems": 32, "row": {"title": "person", "subtitle": "owner"}, "visibleWhen": {"key": "faceFocus", "equals": true}, "fields": [
       {"key": "person", "title": "Home Assistant / Kiosk person", "type": "entity", "domain": "person", "required": true},
       {"key": "owner", "title": "Donetick user", "type": "string", "choices": "plugin", "emptyText": "Enter your server URL and token, then refresh to load circle members.", "required": true}
