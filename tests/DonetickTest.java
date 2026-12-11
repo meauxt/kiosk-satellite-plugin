@@ -29,8 +29,34 @@ public final class DonetickTest {
     }
     private interface Throwing { void run() throws Exception; }
     public static void main(String[] args) throws Exception {
-        model(); dates(); network(); faceFocus(); faceSwitch(); cache();
+        model(); dates(); agendaGroups(); network(); faceFocus(); faceSwitch(); cache();
         System.out.println("Donetick: " + checks + " checks passed");
+    }
+    private static void agendaGroups() {
+        long now = 100, tomorrow = 200, dayAfter = 300;
+        List<TaskData.Task> tasks = Arrays.asList(
+            new TaskData.Task(1, 1, "Late", 99L),
+            new TaskData.Task(2, 1, "Now", 100L),
+            new TaskData.Task(3, 1, "Tonight", 199L),
+            new TaskData.Task(4, 1, "Tomorrow", 200L),
+            new TaskData.Task(5, 1, "Tomorrow night", 299L),
+            new TaskData.Task(6, 1, "Later", 300L),
+            new TaskData.Task(7, 1, "Undated", null));
+        List<AgendaGroups.Section> groups = AgendaGroups.build(tasks, now, tomorrow, dayAfter);
+        check(groups.size() == 5, "Agenda has all five nonempty sections");
+        for (int i = 0; i < groups.size(); i++)
+            check(groups.get(i).name.equals(AgendaGroups.NAMES[i]), "Agenda sections follow due-date order");
+        check(groups.get(0).tasks.get(0).id == 1, "Only times before now are overdue");
+        check(groups.get(1).tasks.size() == 2 && groups.get(1).tasks.get(0).id == 2,
+            "Now is today and task order is preserved");
+        check(groups.get(2).tasks.size() == 2 && groups.get(2).tasks.get(0).id == 4,
+            "Tomorrow starts at its local midnight boundary");
+        check(groups.get(3).tasks.get(0).id == 6, "Later starts at day-after-tomorrow boundary");
+        check(groups.get(4).tasks.get(0).id == 7, "Undated chores have their own section");
+        check(AgendaGroups.build(Collections.emptyList(), now, tomorrow, dayAfter).isEmpty(),
+            "Empty sections are omitted");
+        check(AgendaGroups.build(Collections.singletonList(tasks.get(5)), now, tomorrow, dayAfter).size() == 1,
+            "Filtered views contain only populated sections");
     }
     private static Map<String, Object> mapping(String person, String owner) {
         Map<String, Object> row = new HashMap<>();

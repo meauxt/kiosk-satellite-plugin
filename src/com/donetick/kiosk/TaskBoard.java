@@ -27,6 +27,11 @@ final class TaskBoard extends LinearLayout {
     interface TaskAction { void run(TaskData.Task task, int owner, boolean skip); }
     private final TaskAction action;
     private boolean actionBusy;
+    private int activeTask = -1;
+    private boolean activeSkip;
+    private final Set<String> collapsed = new HashSet<>();
+    private LinearLayout jumps;
+    private HorizontalScrollView jumpRail;
     private final Runnable refresh, close;
     private boolean compact;
     private LinearLayout chips;
@@ -136,7 +141,9 @@ final class TaskBoard extends LinearLayout {
         }
         if (unchanged) updatePhotos(photos); else render();
     }
-    void actionBusy(boolean busy) { actionBusy = busy; renderRows(); }
+    void actionBusy(boolean busy, int taskId, boolean skip) {
+        actionBusy = busy; activeTask = taskId; activeSkip = skip; renderRows();
+    }
     private void confirm(TaskData.Task task, boolean skip) {
         if (actionBusy || selected <= 0 || data == null) return;
         final int actor = selected;
@@ -181,7 +188,16 @@ final class TaskBoard extends LinearLayout {
         setBackgroundColor(theme.color("surface"));
         setPadding(px(compact ? 12 : 20), px(compact ? 4 : 16), px(compact ? 12 : 20), px(compact ? 4 : 12));
         LinearLayout header = line(HORIZONTAL); header.setGravity(Gravity.CENTER_VERTICAL);
-        header.addView(text("Donetick", compact ? 20 : 26, 600, "onSurface"), new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        LinearLayout title = line(VERTICAL);
+        title.addView(text("Donetick", compact ? 20 : 26, 600, "onSurface"));
+        summary = text("", 12, 400, "onSurfaceVariant");
+        summary.setMaxLines(2); summary.setEllipsize(TextUtils.TruncateAt.END);
+        if (compact) title.addView(summary);
+        header.addView(title, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        if (!compact) {
+            summary.setGravity(Gravity.END); summary.setPadding(0, 0, px(16), 0);
+            header.addView(summary, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        }
         header.addView(button("Refresh", refresh), new LayoutParams(LayoutParams.WRAP_CONTENT, px(48)));
         TextView closeButton = button("Close", close);
         LayoutParams closeParams = new LayoutParams(LayoutParams.WRAP_CONTENT, px(48));
@@ -190,19 +206,32 @@ final class TaskBoard extends LinearLayout {
         HorizontalScrollView rail = new HorizontalScrollView(getContext());
         rail.setHorizontalScrollBarEnabled(false); rail.setFillViewport(true);
         chips = line(HORIZONTAL); chips.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        chips.setPadding(0, px(compact ? 6 : 20), 0, px(compact ? 6 : 20)); rail.addView(chips);
+        chips.setPadding(0, px(compact ? 6 : 12), 0, px(compact ? 6 : 8)); rail.addView(chips);
         // On phones these controls scroll with the agenda, leaving only the toolbar fixed.
         LinearLayout agendaHeader = compact ? line(VERTICAL) : this;
         agendaHeader.addView(rail, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         notice = text(status, 14, 400, "onSurfaceVariant");
         notice.setPadding(px(14), px(compact ? 6 : 12), px(14), px(compact ? 6 : 12)); agendaHeader.addView(notice);
-        summary = text("", 13, 400, "onSurfaceVariant");
-        summary.setPadding(0, px(compact ? 4 : 8), 0, px(compact ? 6 : 12)); agendaHeader.addView(summary);
+        jumpRail = new HorizontalScrollView(getContext());
+        jumpRail.setHorizontalScrollBarEnabled(false);
+        jumps = line(HORIZONTAL); jumps.setPadding(0, px(4), 0, px(4)); jumpRail.addView(jumps);
+        addView(jumpRail, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         taskList = new ListView(getContext());
         taskList.setDivider(null); taskList.setDividerHeight(0);
         taskList.setCacheColorHint(Color.TRANSPARENT);
         if (compact) taskList.addHeaderView(agendaHeader, null, false);
         adapter = new TaskAdapter(); taskList.setAdapter(adapter);
+        taskList.setOnItemClickListener((parent, view, position, id) -> {
+            int index = position - taskList.getHeaderViewsCount();
+            if (index < 0 || index >= adapter.items.size()) return;
+            Object item = adapter.items.get(index);
+            if (item instanceof AgendaGroups.Section) {
+                String name = ((AgendaGroups.Section) item).name;
+                if (!collapsed.add(name)) collapsed.remove(name);
+                renderRows();
+                taskList.setSelectionFromTop(position, 0);
+            }
+        });
         FrameLayout agenda = new FrameLayout(getContext());
         agenda.addView(taskList, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         addView(agenda, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
@@ -329,27 +358,43 @@ final class TaskBoard extends LinearLayout {
         day.add(Calendar.DAY_OF_YEAR, 1); adapter.tomorrow = day.getTimeInMillis();
         day.add(Calendar.DAY_OF_YEAR, 1); adapter.dayAfter = day.getTimeInMillis();
         adapter.date.setTimeZone(TimeZone.getDefault()); adapter.time.setTimeZone(TimeZone.getDefault());
+        List<AgendaGroups.Section> sections = Collections.emptyList();
         if (data == null) {
-            summary.setText("Connect your Donetick account in Plugin Manager settings.");
+            summary.setText("No tasks loaded");
+            summary.setContentDescription("Connect your Donetick account in Plugin Manager settings.");
         } else {
             List<TaskData.Task> tasks = data.filtered(selected);
             summary.setText(tasks.size() + (tasks.size() == 1 ? " task" : " tasks")
-                + (compact ? " · Updated " : " · Soonest due first · Updated ")
-                + adapter.time.format(new Date(data.fetchedAt))
-                + (!compact && selected <= 0 ? " · Select a person to complete or skip tasks" : ""));
+                + "\nUpdated " + adapter.time.format(new Date(data.fetchedAt)));
             summary.setContentDescription(summary.getText()
-                + (compact && selected <= 0 ? " · Select a person to complete or skip tasks" : ""));
+                + (selected <= 0 ? ". Select a person to complete or skip tasks." : ""));
             if (tasks.isEmpty()) items.add("All clear!\nNo incomplete tasks" + (selected == -1 ? "." : " for this user."));
-            String previous = "";
-            for (TaskData.Task task : tasks) {
-                String group = task.due == null ? "No due date" : task.due < adapter.now ? "Overdue"
-                    : task.due < adapter.tomorrow ? "Today" : "Upcoming";
-                if (!previous.equals(group)) { items.add(group); previous = group; }
-                items.add(task);
+            sections = AgendaGroups.build(tasks, adapter.now, adapter.tomorrow, adapter.dayAfter);
+            for (AgendaGroups.Section section : sections) {
+                items.add(section);
+                if (!collapsed.contains(section.name)) items.addAll(section.tasks);
             }
         }
         adapter.items = items;
         adapter.notifyDataSetChanged();
+        renderJumps(sections);
+    }
+    private void renderJumps(List<AgendaGroups.Section> sections) {
+        jumps.removeAllViews(); jumpRail.setVisibility(sections.isEmpty() ? GONE : VISIBLE);
+        for (AgendaGroups.Section section : sections) {
+            Button jump = button(section.name + " " + section.tasks.size(), () -> {
+                collapsed.remove(section.name); renderRows();
+                for (int i = 0; i < adapter.items.size(); i++) {
+                    Object item = adapter.items.get(i);
+                    if (item instanceof AgendaGroups.Section && ((AgendaGroups.Section) item).name.equals(section.name)) {
+                        taskList.setSelectionFromTop(i + taskList.getHeaderViewsCount(), 0); break;
+                    }
+                }
+            });
+            jump.setContentDescription("Jump to " + section.name + ", " + section.tasks.size() + " tasks");
+            LayoutParams params = new LayoutParams(LayoutParams.WRAP_CONTENT, px(48));
+            params.rightMargin = px(8); jumps.addView(jump, params);
+        }
     }
     /** Native ListView recycling: only visible rows allocate views and format dates. */
     private final class TaskAdapter extends BaseAdapter {
@@ -361,19 +406,25 @@ final class TaskBoard extends LinearLayout {
         @Override public Object getItem(int position) { return items.get(position); }
         @Override public long getItemId(int position) { return position; }
         @Override public int getViewTypeCount() { return 2; }
-        @Override public int getItemViewType(int position) { return getItem(position) instanceof String ? 0 : 1; }
+        @Override public int getItemViewType(int position) { return getItem(position) instanceof TaskData.Task ? 1 : 0; }
         @Override public boolean areAllItemsEnabled() { return false; }
-        @Override public boolean isEnabled(int position) { return false; }
+        @Override public boolean isEnabled(int position) { return getItem(position) instanceof AgendaGroups.Section; }
         @Override public View getView(int position, View recycled, android.view.ViewGroup parent) {
             Object item = getItem(position);
-            if (item instanceof String) {
+            if (!(item instanceof TaskData.Task)) {
                 TextView heading = recycled == null ? text("", 14, 600, "onSurfaceVariant") : (TextView) recycled;
-                String label = (String) item;
-                boolean empty = label.startsWith("All clear!");
+                boolean empty = item instanceof String;
+                AgendaGroups.Section section = empty ? null : (AgendaGroups.Section) item;
+                String label = empty ? (String) item : section.name;
+                boolean folded = !empty && collapsed.contains(label);
                 theme.styleText(heading, empty ? 22 : 14, empty ? 500 : 600,
                     label.equals("Overdue") ? "error" : "onSurfaceVariant");
-                heading.setText(label); heading.setGravity(empty ? Gravity.CENTER : Gravity.START);
-                heading.setPadding(px(empty ? 16 : 4), px(empty ? 64 : 16), 0, px(empty ? 64 : 10));
+                heading.setText(empty ? label : (folded ? "▸  " : "▾  ") + label + " · " + section.tasks.size());
+                heading.setContentDescription(empty ? label : label + ", " + section.tasks.size()
+                    + " tasks, " + (folded ? "collapsed. Tap to expand" : "expanded. Tap to collapse"));
+                heading.setGravity(empty ? Gravity.CENTER : Gravity.START | Gravity.CENTER_VERTICAL);
+                heading.setMinHeight(px(48));
+                heading.setPadding(px(empty ? 16 : 4), px(empty ? 64 : 8), 0, px(empty ? 64 : 8));
                 return heading;
             }
             TaskRow row = recycled == null ? new TaskRow() : (TaskRow) recycled;
@@ -391,9 +442,13 @@ final class TaskBoard extends LinearLayout {
             row.when.setText(data.ownerName(task.owner) + " · " + due);
             row.complete.setOnClickListener(v -> confirm(task, false));
             row.skip.setOnClickListener(v -> confirm(task, true));
+            boolean submitting = activeTask == task.id;
+            row.complete.setText(submitting && !activeSkip ? "Completing…" : "Complete");
+            row.skip.setText(submitting && activeSkip ? "Skipping…" : "Skip");
+            row.setAccessibilityLiveRegion(submitting ? View.ACCESSIBILITY_LIVE_REGION_POLITE : View.ACCESSIBILITY_LIVE_REGION_NONE);
             for (TextView control : new TextView[]{row.complete, row.skip}) {
                 control.setEnabled(selected > 0 && !actionBusy);
-                control.setAlpha(control.isEnabled() ? 1f : .4f);
+                control.setAlpha(control.isEnabled() || submitting ? 1f : .4f);
                 control.setContentDescription(control.getText() + " " + task.name);
             }
             theme.styleText(row.when, 14, 400, task.due != null && task.due < now ? "error" : "onSurfaceVariant");

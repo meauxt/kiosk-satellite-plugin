@@ -28,6 +28,8 @@ public final class DonetickPlugin implements KioskPlugin {
         final AtomicBoolean queued = new AtomicBoolean();
         final AtomicBoolean acting = new AtomicBoolean();
         volatile boolean actionNeedsRefresh;
+        int activeTask = -1; // main thread only
+        boolean activeSkip;
         void cancel() { worker.shutdownNow(); imageWorker.shutdownNow(); }
         final Map<String, Bitmap> photos = new ConcurrentHashMap<>();
         volatile TaskData data;
@@ -158,8 +160,9 @@ public final class DonetickPlugin implements KioskPlugin {
         Session s = session;
         if (s == null || s.client == null || s.actionNeedsRefresh || owner <= 0 || selected != owner || s.data == null
                 || !s.data.tasks.contains(task) || !s.acting.compareAndSet(false, true)) return;
+        s.activeTask = task.id; s.activeSkip = skip;
         final TaskBoard actionBoard = board;
-        if (board != null) board.actionBusy(true);
+        if (board != null) board.actionBusy(true, task.id, skip);
         try {
             s.worker.execute(() -> {
                 try {
@@ -241,7 +244,8 @@ public final class DonetickPlugin implements KioskPlugin {
             }
             if (board != null) {
                 board.update(s.data, s.status, s.photos, selected);
-                board.actionBusy(s.acting.get() || s.actionNeedsRefresh);
+                board.actionBusy(s.acting.get() || s.actionNeedsRefresh,
+                    s.acting.get() ? s.activeTask : -1, s.activeSkip);
                 updateFacePrompt(s);
             }
         });
@@ -294,7 +298,8 @@ public final class DonetickPlugin implements KioskPlugin {
                     Session s = session;
                     if (s != null) {
                         view.update(s.data, s.status, s.photos, selected);
-                        view.actionBusy(s.acting.get() || s.actionNeedsRefresh);
+                        view.actionBusy(s.acting.get() || s.actionNeedsRefresh,
+                            s.acting.get() ? s.activeTask : -1, s.activeSkip);
                         // Wait until attachment before offering a confirmation.
                         view.post(() -> { if (board == view) syncFace(s); });
                     }
